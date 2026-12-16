@@ -1,0 +1,414 @@
+"""Interactive game tracker for Tiến Lên Miền Nam (Stages 1B and 1C).
+
+    python track.py                    set up a new game by answering a few questions
+    python track.py --load game.json   continue a saved game
+
+You enter your 13 cards, the opponents' names in seating order, the direction of
+play and who starts. After that you only type what each player does; the tracker
+works out whose turn it is, the table, passes, rounds, card counts, revealed cards
+and the unknown-card pool.
+
+Commands (type help during a game):
+    7S 7H  or  play 7S 7H   the player whose turn it is plays these cards
+    pass                     the player whose turn it is passes
+    observe 7S 8S 9C 10D     record a play the tracker cannot validate (observation only)
+    analyse 9S 9H            odds that opponents can beat this move of yours (nothing is played)
+    hands                    what is known about each opponent's hand
+    odds                     who is likely to hold the cards you have not seen
+    history, status, undo, reset, save FILE, load FILE, help, quit
+
+This is a standalone analysis tool: it does not connect to any game platform.
+Output is plain ASCII so it works in any Windows console.
+"""
+
+import argparse
+import sys
+from collections.abc import Callable, Sequence
+from fractions import Fraction
+from pathlib import Path
+
+from core.cards import cards_to_str, parse_cards
+from games.tien_len.combinations import chops, ordinary_beats, recognise
+from games.tien_len.tracker import (
+    THREE_OF_SPADES,
+    GameRules,
+    GameSetup,
+    GameState,
+    GameTracker,
+    Pass,
+    TrackerError,
+    UnsupportedRuleError,
+    turn_order_from_seating,
+)
+from probability.tracker_analysis import card_ownership, counter_report
+
+HELP = """Commands:
+  7S 7H  or  play 7S 7H   the player whose turn it is plays these cards
+  pass                     the player whose turn it is passes
+  observe <cards>          record a play the tracker cannot validate (observation only)
+  analyse <cards>          odds that opponents can beat this single, pair or triple of yours
+  hands                    what is known about each opponent's hand
+  odds                     who is likely to hold the cards you have not seen
+  history                  every action so far
+  status                   the table, whose turn it is and the card counts
+  undo                     take back the last action
+  reset                    start this game again from the deal
+  save FILE / load FILE    save the game as JSON, or load one
+  quit"""
+
+
+def percent(value: Fraction) -> str:
+    """A percentage that never rounds a non-zero value to 0% or a value below 1 to 100%."""
+    if value == 0:
+        return "0%"
+    if value == 1:
+        return "100%"
+    shown = float(value) * 100
+    if shown < 0.01:
+        return "<0.01%"
+    if shown > 99.99:
+        return ">99.99%"
+    return f"{shown:.2f}%"
+
+
+class TrackerShell:
+    """Reads commands, updates a GameTracker and prints what changed. ``write`` receives each line."""
+
+    def __init__(self, tracker: GameTracker, write: Callable[[str], None] = print) -> None:
+        self.tracker = tracker
+        self.write = write
+
+    @property
+    def state(self) -> GameState:
+        return self.tracker.state
+
+    def name(self, player_id: int) -> str:
+        return self.tracker.setup.name(player_id)
+
+    def says(self, player_id: int, verb: str, ending: str = "s") -> str:
+        """'You play' for the main player, 'A plays' for anyone else."""
+        if player_id == self.tracker.setup.main_player_id:
+            return f"You {verb}"
+        return f"{self.name(player_id)} {verb}{ending}"
+
+    # ---- display -------------------------------------------------------------------------
+
+    def status_text(self) -> str:
+        state = self.state
+        setup = state.setup
+        lines = [f"ROUND {state.round_number}"]
+        if state.is_finished:
+            if state.winner_id == setup.main_player_id:
+                lines.append("GAME OVER: you played your last card and win.")
+            else:
+                lines.append(f"GAME OVER: {self.name(state.winner_id)} played their last card and wins.")
+        else:
+            lines.append(f"Current turn: {self.name(state.current_player_id)}")
+        if state.table is None:
+            if not state.is_finished:
+                lines.append(f"Table: empty, {self.says(state.current_player_id, 'lead')}")
+        else:
+            lines.append(f"Table: {state.table.describe()}, played by {self.name(state.table.player_id)}")
+        lines.append("")
+        width = max(len(name) for name in setup.player_names)
+        for player in setup.turn_order:
+            marker = ">" if player == state.current_player_id else " "
+            note = "  passed" if player in state.passed else ""
+            cards = state.remaining_count(player)
+            lines.append(f"{marker} {self.name(player):<{width}}  {cards:>2} card{'s' if cards != 1 else ''}{note}")
+        lines.append(f"\nYour hand: {cards_to_str(state.main_hand) or '-'}")
+        return "\n".join(lines)
+
+    def hands_text(self) -> str:
+        state = self.state
+        lines = []
+        for player in state.setup.opponent_ids:
+            info = state.reconstruction(player)
+            known = cards_to_str(info.known_current_cards) or "-"
+            lines.append(f"{self.name(player)}: {info.remaining_count} cards left, {info.unknown_slots} of them unknown")
+            lines.append(f"  played ({len(info.revealed_cards)}): {cards_to_str(info.revealed_cards) or '-'}")
+            lines.append(f"  known to hold now: {known}")
+            original = info.original_hand
+            if original is not None:
+                lines.append(f"  original hand fully known: {cards_to_str(original)}")
+            else:
+                confirmed = len(info.confirmed_original_cards)
+                lines.append(
+                    f"  original hand: {confirmed} of 13 known ({cards_to_str(info.confirmed_original_cards) or '-'}) "
+                    f"+ {13 - confirmed} unknown"
+                )
+        return "\n".join(lines)
+
+    def odds_text(self) -> str:
+        state = self.state
+        opponents = state.setup.opponent_ids
+        unknown = state.genuinely_unknown
+        lines = []
+        if unknown:
+            table = card_ownership(state)
+            shares = table[unknown[0]]
+            parts = ", ".join(
+                f"{self.name(p)} {state.unknown_slots(p)}/{len(unknown)} ({percent(shares[p])})" for p in opponents
+            )
+            lines.append(f"{len(unknown)} unseen cards have an unknown owner. Each of them is with: {parts}.")
+            lines.append("(Every unknown card has the same odds: without more evidence the model cannot tell them apart.)")
+        else:
+            lines.append("No unseen card has an unknown owner.")
+        fixed = state.fixed_owners
+        if fixed:
+            known = ", ".join(f"{cards_to_str([card])} with {self.name(owner)}" for card, owner in sorted(fixed.items()))
+            lines.append(f"Known for certain: {known}.")
+        return "\n".join(lines)
+
+    def history_text(self) -> str:
+        records = self.tracker.history()
+        if not records:
+            return "No actions yet."
+        width = max(len(name) for name in self.tracker.setup.player_names)
+        lines = []
+        for record in records:
+            event = record.event
+            who = self.name(event.player_id)
+            if isinstance(event, Pass):
+                action = "pass"
+            else:
+                action = f"play {cards_to_str(event.cards)}" + ("  (observation only)" if event.observe_only else "")
+            lines.append(
+                f"{record.number:>3}  round {record.round_number:<2}  {who:<{width}}  {action:<28} {record.cards_left_after} left"
+            )
+        return "\n".join(lines)
+
+    def analyse_text(self, cards: list[int]) -> str:
+        state = self.state
+        report = counter_report(state, cards)
+        kind = report.kind
+        lines = [f"If you play {cards_to_str(report.proposed_move)} ({kind}) now:"]
+        combination = recognise(cards)
+        if state.is_finished:
+            lines.append("  (the game is over; this is hypothetical)")
+        elif state.current_player_id != state.setup.main_player_id:
+            lines.append("  (it is not your turn; this is hypothetical)")
+        elif state.table is not None and state.table.combination is not None and not (
+            ordinary_beats(combination, state.table.combination, state.setup.rules.comparison)
+            or chops(combination, state.table.combination, state.setup.rules.chopping)
+        ):
+            lines.append(f"  (this does not beat the table, {state.table.describe()}; hypothetical)")
+        width = max(len(name) for name in state.setup.player_names)
+        lines.append(f"  {'':<{width}}  holds a stronger {kind}   may respond now   can beat it now")
+        for threat in report.per_opponent:
+            respond = "yes" if threat.may_respond else "no (passed)"
+            lines.append(
+                f"  {self.name(threat.player_id):<{width}}  {percent(threat.holds):>{17 + len(kind)}}"
+                f"   {respond:<15}   {percent(threat.holds_and_may_respond)}"
+            )
+        lines.append(f"  At least one opponent holds one:            {percent(report.any_opponent)}  ({report.any_opponent})")
+        lines.append(
+            f"  At least one who may respond now holds one: {percent(report.any_eligible_opponent)}"
+            f"  ({report.any_eligible_opponent})"
+        )
+        lines.append("  These are chances that someone CAN beat it, not that they WILL; special chops are not counted.")
+        return "\n".join(lines)
+
+    # ---- commands ------------------------------------------------------------------------
+
+    def handle(self, line: str) -> bool:
+        """Run one command. Returns False when the user wants to quit."""
+        text = line.strip()
+        if not text:
+            return True
+        command, _, rest = text.partition(" ")
+        command = command.lower()
+        try:
+            if command in ("quit", "exit", "q"):
+                return False
+            if command in ("help", "?"):
+                self.write(HELP)
+            elif command == "status":
+                self.write(self.status_text())
+            elif command == "pass":
+                self._act(lambda player: self.tracker.pass_turn(player))
+            elif command in ("play", "observe"):
+                cards = parse_cards(rest)
+                self._act(lambda player: self.tracker.play(player, cards, observe_only=command == "observe"))
+            elif command in ("analyse", "analyze"):
+                self.write(self.analyse_text(parse_cards(rest)))
+            elif command == "hands":
+                self.write(self.hands_text())
+            elif command == "odds":
+                self.write(self.odds_text())
+            elif command == "history":
+                self.write(self.history_text())
+            elif command == "undo":
+                event = self.tracker.undo()
+                self.write(f"Undid: {self._describe_event(event)}")
+                self.write(self.status_text())
+            elif command == "reset":
+                self.tracker.reset()
+                self.write("The game is back at the deal.")
+                self.write(self.status_text())
+            elif command == "save":
+                Path(rest.strip()).write_text(self.tracker.to_json(), encoding="utf-8")
+                self.write(f"Saved {len(self.tracker.events)} actions to {rest.strip()}.")
+            elif command == "load":
+                self.tracker = GameTracker.from_json(Path(rest.strip()).read_text(encoding="utf-8"))
+                self.write(f"Loaded {len(self.tracker.events)} actions from {rest.strip()}.")
+                self.write(self.status_text())
+            else:
+                cards = parse_cards(text)  # bare cards mean "play these"
+                self._act(lambda player: self.tracker.play(player, cards))
+        except UnsupportedRuleError as error:
+            self.write(f"Not recorded: {error}")
+            self.write("If this really happened, type: observe <the same cards>")
+        except (TrackerError, ValueError, TypeError, OSError) as error:
+            self.write(f"Error: {error}")
+        return True
+
+    def _act(self, action: Callable[[int], GameState]) -> None:
+        state = self.state
+        if state.is_finished:
+            raise TrackerError(f"the game is over: {self.name(state.winner_id)} has finished")
+        player = state.current_player_id
+        before_round = state.round_number
+        action(player)
+        event = self.tracker.events[-1]
+        self.write(self._describe_event(event))
+        after = self.state
+        if after.round_number != before_round and not after.is_finished:
+            leader = after.current_player_id
+            self.write(f"Everyone else passed: {self.says(leader, 'win')} round {before_round} and {'lead' if leader == self.tracker.setup.main_player_id else 'leads'}.")
+        self.write(self.status_text())
+
+    def _describe_event(self, event: object) -> str:
+        if isinstance(event, Pass):
+            return f"{self.says(event.player_id, 'pass', 'es')}."
+        tag = " (observation only)" if event.observe_only else ""
+        return f"{self.says(event.player_id, 'play')} {cards_to_str(event.cards)}{tag}."
+
+
+# ---- setting up a game ---------------------------------------------------------------------
+
+
+def ask_yes_no(ask: Callable[[str], str], question: str, default: bool) -> bool:
+    while True:
+        answer = ask(f"{question} [{'Y/n' if default else 'y/N'}]: ").strip().lower()
+        if not answer:
+            return default
+        if answer in ("y", "yes"):
+            return True
+        if answer in ("n", "no"):
+            return False
+
+
+def setup_interactively(ask: Callable[[str], str], write: Callable[[str], None]) -> GameSetup:
+    write("New game. Cards are written as rank + suit, e.g. 3S 4H 10D KC 2H (suits S C D H).")
+    while True:
+        try:
+            hand = parse_cards(ask("Your 13 cards: "))
+            if len(hand) == 13:
+                break
+            write(f"That is {len(hand)} cards; you start with 13.")
+        except ValueError as error:
+            write(f"Error: {error}")
+    names = ask("Opponents' names in seating order, going clockwise from you [A B C]: ").split() or ["A", "B", "C"]
+    if len(names) != 3:
+        write("Using A B C (three names are needed).")
+        names = ["A", "B", "C"]
+    clockwise = ask_yes_no(ask, f"Does play go clockwise, so {names[0]} plays after you?", True)
+    three_spades = ask_yes_no(ask, "Use the 3S opening rule (whoever holds 3S starts)?", False)
+    first_play_rule = False
+    player_names = ("You", *names)
+    if three_spades and THREE_OF_SPADES in hand:
+        write("You hold 3S, so you start.")
+        starter = 0
+    else:
+        question = "Who started? They hold 3S" if three_spades else "Who starts"
+        options = list(names) if three_spades else ["You", *names]
+        while True:
+            answer = ask(f"{question} [{'/'.join(options)}]: ").strip()
+            matches = [i for i, name in enumerate(player_names) if name.lower() == answer.lower() and name in options]
+            if matches:
+                starter = matches[0]
+                break
+    if three_spades:
+        first_play_rule = ask_yes_no(ask, "Must the first play include 3S?", False)
+    rules = GameRules(three_of_spades_starts=three_spades, first_play_must_include_three_of_spades=first_play_rule)
+    return GameSetup.create(
+        hand,
+        turn_order=turn_order_from_seating((0, 1, 2, 3), clockwise),
+        main_player_id=0,
+        starting_player_id=starter,
+        rules=rules,
+        player_names=player_names,
+    )
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Track a game of Tien Len Mien Nam and analyse your moves.")
+    parser.add_argument("--load", metavar="FILE", help="continue a saved game")
+    parser.add_argument("--hand", help="your 13 cards (skips the setup questions together with --start)")
+    parser.add_argument("--names", nargs=3, metavar="NAME", help="opponents in seating order clockwise from you")
+    parser.add_argument("--counterclockwise", action="store_true", help="play goes counterclockwise")
+    parser.add_argument("--start", metavar="NAME", help="who takes the first turn (You or an opponent's name)")
+    parser.add_argument("--three-spades-rule", action="store_true", help="whoever holds 3S starts")
+    parser.add_argument("--first-play-3s", action="store_true", help="the first play must include 3S")
+    return parser
+
+
+def setup_from_arguments(args: argparse.Namespace) -> GameSetup:
+    names = ("You", *(args.names or ["A", "B", "C"]))
+    rules = GameRules(three_of_spades_starts=args.three_spades_rule, first_play_must_include_three_of_spades=args.first_play_3s)
+    starter = None
+    if args.start is not None:
+        lowered = [name.lower() for name in names]
+        if args.start.lower() not in lowered:
+            raise TrackerError(f"--start must be one of {', '.join(names)}")
+        starter = lowered.index(args.start.lower())
+    return GameSetup.create(
+        parse_cards(args.hand),
+        turn_order=turn_order_from_seating((0, 1, 2, 3), not args.counterclockwise),
+        starting_player_id=starter,
+        rules=rules,
+        player_names=names,
+    )
+
+
+def main(
+    argv: Sequence[str] | None = None,
+    ask: Callable[[str], str] = input,
+    write: Callable[[str], None] = print,
+) -> int:
+    args = build_parser().parse_args(sys.argv[1:] if argv is None else list(argv))
+    try:
+        if args.load:
+            tracker = GameTracker.from_json(Path(args.load).read_text(encoding="utf-8"))
+        elif args.hand:
+            tracker = GameTracker(setup_from_arguments(args))
+        else:
+            tracker = GameTracker(setup_interactively(ask, write))
+    except (TrackerError, ValueError, OSError) as error:
+        write(f"Error: {error}")
+        return 2
+    except (EOFError, KeyboardInterrupt):
+        return 1
+    shell = TrackerShell(tracker, write)
+    write(shell.status_text())
+    write("Type help for commands.")
+    while True:
+        state = shell.state
+        if state.is_finished:
+            prompt = "game over > "
+        elif state.current_player_id == state.setup.main_player_id:
+            prompt = "Your turn > "
+        else:
+            prompt = f"{shell.name(state.current_player_id)}'s turn > "
+        try:
+            line = ask(prompt)
+        except (EOFError, KeyboardInterrupt):
+            write("")
+            return 0
+        if not shell.handle(line):
+            return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

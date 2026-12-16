@@ -14,7 +14,7 @@ opponent.
 
 import math
 import random
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from itertools import combinations
 
@@ -64,13 +64,19 @@ def estimate_counter_probability(
     *,
     trials: int = 100_000,
     seed: int | None = None,
+    fixed_owners: Mapping[int, int] | None = None,
+    target_opponents: Sequence[bool] | None = None,
 ) -> MonteCarloEstimate:
-    """Estimate P(at least one eligible opponent can beat ``proposed_move``) by simulation.
+    """Estimate P(at least one counted opponent can beat ``proposed_move``) by simulation.
 
-    If ``seed`` is None a random seed is drawn and recorded in the result, so
-    every run can be repeated.
+    Fixed cards stay with their known owner; only the genuinely unknown cards are
+    shuffled into the remaining slots. If ``seed`` is None a random seed is drawn
+    and recorded in the result, so every run can be repeated.
     """
-    query = CounterQuery(tuple(unknown_cards), opponent_card_counts, proposed_move, eligible_opponents, rules)
+    query = CounterQuery(
+        tuple(unknown_cards), opponent_card_counts, proposed_move, eligible_opponents, rules,
+        fixed_owners=fixed_owners, target_opponents=target_opponents,
+    )
     if isinstance(trials, bool) or not isinstance(trials, int) or trials < 1:
         raise ValueError(f"trials must be a positive integer, got {trials!r}")
     if seed is None:
@@ -85,20 +91,23 @@ def estimate_counter_probability(
 
     hand_slices = []
     start = 0
-    for size in query.opponent_card_counts:
+    for size in query.unknown_slots:
         hand_slices.append((start, start + size))
         start += size
 
     rng = random.Random(seed)
-    deck = list(query.unknown_cards)
+    deck = list(query.genuinely_unknown)
     owner = [-1] * DECK_SIZE  # owner[card] = index of the opponent holding it in this trial
+    for card, known_owner in query.fixed_owners:
+        owner[card] = known_owner  # fixed cards never move
+    counted = query.counted_opponents
     counter_trials = 0
     for _ in range(trials):
         rng.shuffle(deck)
         for opponent, (begin, end) in enumerate(hand_slices):
             for card in deck[begin:end]:
                 owner[card] = opponent
-        if any(_held_by_one_eligible_opponent(cards, owner, query.eligible_opponents) for cards in beating_sets):
+        if any(_held_by_one_eligible_opponent(cards, owner, counted) for cards in beating_sets):
             counter_trials += 1
     return MonteCarloEstimate(trials=trials, counter_trials=counter_trials, seed=seed)
 

@@ -1,8 +1,9 @@
 """Independent brute-force reference.
 
-Enumerates every complete allocation of the unknown cards to the opponents and
-checks each eligible opponent's whole hand by trying every subset with as many
-cards as the proposed move. It does not group cards by rank, does not use the DP
+Enumerates every complete allocation of the genuinely unknown cards into the
+opponents' unknown slots, adds each opponent's fixed (known) cards, and checks
+each counted opponent's whole hand by trying every subset with as many cards as
+the proposed move. It does not group cards by rank, does not use the DP
 transitions, and counts the total by enumeration rather than with the
 multinomial formula. Exact agreement with the dynamic programme is therefore
 meaningful evidence that the DP is correct.
@@ -11,7 +12,7 @@ The number of allocations grows explosively (about 8.4 * 10**16 at the start of
 a game), so this is only usable when few cards are unknown.
 """
 
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from fractions import Fraction
 from itertools import combinations
@@ -74,29 +75,70 @@ def brute_force_counter_counts(
     eligible_opponents: Sequence[bool] | None = None,
     rules: TienLenRules = DEFAULT_RULES,
     max_allocations: int = DEFAULT_MAX_ALLOCATIONS,
+    *,
+    fixed_owners: Mapping[int, int] | None = None,
+    target_opponents: Sequence[bool] | None = None,
 ) -> BruteForceCounts:
-    """Count total and safe allocations by enumerating every allocation.
+    """Count total and safe allocations by enumerating every feasible allocation.
 
     Same inputs and meaning as
     :func:`probability.counter_probability.calculate_counter_probability_from_unknown`.
     Raises ``ValueError`` if the enumeration would exceed ``max_allocations``.
     """
-    query = CounterQuery(tuple(unknown_cards), opponent_card_counts, proposed_move, eligible_opponents, rules)
-    expected = _number_of_allocations(query.opponent_card_counts)
+    query = CounterQuery(
+        tuple(unknown_cards), opponent_card_counts, proposed_move, eligible_opponents, rules,
+        fixed_owners=fixed_owners, target_opponents=target_opponents,
+    )
+    slots = query.unknown_slots
+    expected = _number_of_allocations(slots)
     if expected > max_allocations:
         raise ValueError(
             f"brute force would enumerate {expected:,} allocations (limit {max_allocations:,}); "
             "use the dynamic programme instead"
         )
 
+    fixed_cards = [[card for card, owner in query.fixed_owners if owner == position] for position in range(len(slots))]
+    counted = query.counted_opponents
     total = 0
     safe = 0
-    for hands in iter_allocations(query.unknown_cards, query.opponent_card_counts):
+    for hands in iter_allocations(query.genuinely_unknown, slots):
         total += 1
         someone_can_beat = any(
-            eligible and hand_contains_beating_move(hand, query.proposed_move, query.rules)
-            for hand, eligible in zip(hands, query.eligible_opponents)
+            counted[position] and hand_contains_beating_move(list(hand) + fixed_cards[position], query.proposed_move, query.rules)
+            for position, hand in enumerate(hands)
         )
         if not someone_can_beat:
             safe += 1
     return BruteForceCounts(total_allocations=total, safe_allocations=safe)
+
+
+def brute_force_ownership(
+    unknown_cards: Iterable[int],
+    opponent_card_counts: Sequence[int],
+    fixed_owners: Mapping[int, int] | None = None,
+    max_allocations: int = DEFAULT_MAX_ALLOCATIONS,
+) -> dict[int, tuple[Fraction, ...]]:
+    """P(opponent i holds card c) for every card the opponents hold, by enumerating allocations.
+
+    An independent check of the closed form m_i / M used by the tracker.
+    """
+    cards = tuple(unknown_cards)
+    query = CounterQuery(cards, opponent_card_counts, _dummy_move(cards), fixed_owners=fixed_owners)
+    slots = query.unknown_slots
+    if _number_of_allocations(slots) > max_allocations:
+        raise ValueError("too many allocations to enumerate")
+    tallies = {card: [0] * len(slots) for card in query.unknown_cards}
+    total = 0
+    for hands in iter_allocations(query.genuinely_unknown, slots):
+        total += 1
+        for position, hand in enumerate(hands):
+            for card in hand:
+                tallies[card][position] += 1
+    for card, owner in query.fixed_owners:
+        tallies[card][owner] = total
+    return {card: tuple(Fraction(count, total) for count in counts) for card, counts in tallies.items()}
+
+
+def _dummy_move(cards: Sequence[int]) -> tuple[int]:
+    # CounterQuery needs a proposed move that is not among the opponents' cards; any such card will do.
+    return (next(card for card in range(52) if card not in set(cards)),)
