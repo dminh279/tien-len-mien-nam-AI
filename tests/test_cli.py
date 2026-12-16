@@ -79,4 +79,36 @@ def test_monte_carlo_option(capsys):
 def test_pair_of_twos_prints_the_chopping_warning(capsys):
     code, out, _ = run(capsys, "--unknown", "2C 2H KS", "--opponents", "2", "1", "0", "--pair", "2S 2D")
     assert code == 0
-    assert "Warning: The proposed pair is a pair of 2s" in out
+    assert "Warning: The proposed move is made of 2s" in out
+
+
+def test_single_move(capsys):
+    code, out, _ = run(
+        capsys,
+        "--unknown", "7H 9C KS 3C 4D 5H 6S 3D 4S",
+        "--opponents", "3", "4", "2",
+        "--move", "7D",
+        "--eligible", "y", "n", "y",
+    )
+    assert code == 0
+    assert "Proposed move: 7D (single)" in out
+    assert "a stronger ordinary single." in out
+    assert "Exact probability: 20/21" in out  # 1 - C(6, 5) / C(9, 5)
+
+
+def test_triple_move(capsys):
+    code, out, _ = run(
+        capsys,
+        "--unknown", "KS KC KD 3S 3C 6D 7H 8S 9C 10D JH QS",
+        "--opponents", "5", "4", "3",
+        "--move", "5S 5C 5D",
+    )
+    assert code == 0
+    assert "Proposed move: 5S 5C 5D (triple)" in out
+    assert "Exact probability: 3/44" in out
+
+
+def test_moves_that_are_not_a_single_pair_or_triple_are_rejected(capsys):
+    code, _, err = run(capsys, "--unknown", "KS KH", "--opponents", "2", "0", "0", "--move", "4S 5S")
+    assert code == 2
+    assert "single, a pair or a triple" in err

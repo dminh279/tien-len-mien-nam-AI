@@ -1,11 +1,11 @@
-"""Independent brute-force reference for Stage 1A.
+"""Independent brute-force reference.
 
 Enumerates every complete allocation of the unknown cards to the opponents and
-checks each eligible opponent's whole hand by trying every 2-card subset. It
-does not group cards by rank, does not use the DP transitions, and counts the
-total by enumeration rather than with the multinomial formula. Exact agreement
-with the dynamic programme is therefore meaningful evidence that the DP is
-correct.
+checks each eligible opponent's whole hand by trying every subset with as many
+cards as the proposed move. It does not group cards by rank, does not use the DP
+transitions, and counts the total by enumeration rather than with the
+multinomial formula. Exact agreement with the dynamic programme is therefore
+meaningful evidence that the DP is correct.
 
 The number of allocations grows explosively (about 8.4 * 10**16 at the start of
 a game), so this is only usable when few cards are unknown.
@@ -17,8 +17,8 @@ from fractions import Fraction
 from itertools import combinations
 from math import comb
 
-from games.tien_len.rules import DEFAULT_RULES, TienLenRules, hand_contains_beating_pair
-from probability.query import PairCounterQuery
+from games.tien_len.rules import DEFAULT_RULES, TienLenRules, hand_contains_beating_move
+from probability.query import CounterQuery
 
 DEFAULT_MAX_ALLOCATIONS = 2_000_000
 
@@ -67,10 +67,10 @@ def _number_of_allocations(hand_sizes: Sequence[int]) -> int:
     return total
 
 
-def brute_force_pair_counter_counts(
+def brute_force_counter_counts(
     unknown_cards: Iterable[int],
     opponent_card_counts: Sequence[int],
-    proposed_pair: Sequence[int],
+    proposed_move: Sequence[int],
     eligible_opponents: Sequence[bool] | None = None,
     rules: TienLenRules = DEFAULT_RULES,
     max_allocations: int = DEFAULT_MAX_ALLOCATIONS,
@@ -78,10 +78,10 @@ def brute_force_pair_counter_counts(
     """Count total and safe allocations by enumerating every allocation.
 
     Same inputs and meaning as
-    :func:`probability.pair_probability.calculate_pair_counter_probability_from_unknown`.
+    :func:`probability.counter_probability.calculate_counter_probability_from_unknown`.
     Raises ``ValueError`` if the enumeration would exceed ``max_allocations``.
     """
-    query = PairCounterQuery(tuple(unknown_cards), opponent_card_counts, proposed_pair, eligible_opponents, rules)
+    query = CounterQuery(tuple(unknown_cards), opponent_card_counts, proposed_move, eligible_opponents, rules)
     expected = _number_of_allocations(query.opponent_card_counts)
     if expected > max_allocations:
         raise ValueError(
@@ -94,7 +94,7 @@ def brute_force_pair_counter_counts(
     for hands in iter_allocations(query.unknown_cards, query.opponent_card_counts):
         total += 1
         someone_can_beat = any(
-            eligible and hand_contains_beating_pair(hand, query.proposed_pair, query.rules)
+            eligible and hand_contains_beating_move(hand, query.proposed_move, query.rules)
             for hand, eligible in zip(hands, query.eligible_opponents)
         )
         if not someone_can_beat:

@@ -14,7 +14,10 @@ dependencies = []
 dev = ["pytest>=7"]
 
 [tool.setuptools.packages.find]
-include = ["core*", "games*", "probability*"]
+include = ["core*", "games*", "probability*", "ui*"]
+
+[tool.setuptools.package-data]
+ui = ["static/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

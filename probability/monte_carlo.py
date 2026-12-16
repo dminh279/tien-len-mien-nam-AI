@@ -1,14 +1,15 @@
-"""Monte Carlo estimate of the Stage 1A probability: a secondary cross-check only.
+"""Monte Carlo estimate of the counter probability: a secondary cross-check only.
 
 Each trial shuffles the unknown cards uniformly, deals them according to the
-opponents' hand sizes, and records whether any eligible opponent holds a pair
-that beats the proposed pair. The estimate carries sampling error, so it never
-replaces the exact dynamic programme; its purpose is to catch gross modelling
-mistakes on states far too large for brute force.
+opponents' hand sizes, and records whether any eligible opponent holds a
+combination that beats the proposed move. The estimate carries sampling error,
+so it never replaces the exact dynamic programme; its purpose is to catch gross
+modelling mistakes on states far too large for brute force.
 
-The check uses a third formulation of the event: list every 2-card subset of the
-unknown cards that is a beating pair, then ask whether both cards of any of
-them landed with the same eligible opponent.
+The check uses a third formulation of the event: list every subset of the
+unknown cards that would beat the proposed move (every stronger single, pair or
+triple), then ask whether all cards of any of them landed with the same eligible
+opponent.
 """
 
 import math
@@ -18,8 +19,8 @@ from dataclasses import dataclass
 from itertools import combinations
 
 from core.cards import DECK_SIZE
-from games.tien_len.rules import DEFAULT_RULES, TienLenRules, is_pair, pair_beats
-from probability.query import PairCounterQuery
+from games.tien_len.rules import DEFAULT_RULES, TienLenRules, beats, same_rank_kind
+from probability.query import CounterQuery
 
 
 @dataclass(frozen=True)
@@ -32,7 +33,7 @@ class MonteCarloEstimate:
 
     @property
     def probability(self) -> float:
-        """Fraction of simulated deals in which an eligible opponent held a stronger pair."""
+        """Fraction of simulated deals in which an eligible opponent could beat the move."""
         return self.counter_trials / self.trials
 
     @property
@@ -54,31 +55,32 @@ class MonteCarloEstimate:
         return (low, high)
 
 
-def estimate_pair_counter_probability(
+def estimate_counter_probability(
     unknown_cards: Iterable[int],
     opponent_card_counts: Sequence[int],
-    proposed_pair: Sequence[int],
+    proposed_move: Sequence[int],
     eligible_opponents: Sequence[bool] | None = None,
     rules: TienLenRules = DEFAULT_RULES,
     *,
     trials: int = 100_000,
     seed: int | None = None,
 ) -> MonteCarloEstimate:
-    """Estimate P(at least one eligible opponent holds a stronger ordinary pair) by simulation.
+    """Estimate P(at least one eligible opponent can beat ``proposed_move``) by simulation.
 
     If ``seed`` is None a random seed is drawn and recorded in the result, so
     every run can be repeated.
     """
-    query = PairCounterQuery(tuple(unknown_cards), opponent_card_counts, proposed_pair, eligible_opponents, rules)
+    query = CounterQuery(tuple(unknown_cards), opponent_card_counts, proposed_move, eligible_opponents, rules)
     if isinstance(trials, bool) or not isinstance(trials, int) or trials < 1:
         raise ValueError(f"trials must be a positive integer, got {trials!r}")
     if seed is None:
         seed = random.SystemRandom().randrange(2**32)
 
-    beating_pairs = [
-        (first, second)
-        for first, second in combinations(query.unknown_cards, 2)
-        if is_pair((first, second)) and pair_beats((first, second), query.proposed_pair, query.rules)
+    kind = query.move_kind
+    beating_sets = [
+        cards
+        for cards in combinations(query.unknown_cards, len(query.proposed_move))
+        if same_rank_kind(cards) == kind and beats(cards, query.proposed_move, query.rules)
     ]
 
     hand_slices = []
@@ -96,9 +98,11 @@ def estimate_pair_counter_probability(
         for opponent, (begin, end) in enumerate(hand_slices):
             for card in deck[begin:end]:
                 owner[card] = opponent
-        if any(
-            owner[first] == owner[second] and query.eligible_opponents[owner[first]]
-            for first, second in beating_pairs
-        ):
+        if any(_held_by_one_eligible_opponent(cards, owner, query.eligible_opponents) for cards in beating_sets):
             counter_trials += 1
     return MonteCarloEstimate(trials=trials, counter_trials=counter_trials, seed=seed)
+
+
+def _held_by_one_eligible_opponent(cards: Sequence[int], owner: list[int], eligible: Sequence[bool]) -> bool:
+    first_owner = owner[cards[0]]
+    return eligible[first_owner] and all(owner[card] == first_owner for card in cards)

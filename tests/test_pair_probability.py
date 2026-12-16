@@ -8,15 +8,12 @@ from math import comb, factorial
 import pytest
 
 from core.cards import CLUBS, DIAMONDS, FULL_DECK, HEARTS, SPADES, parse_cards
-from games.tien_len.rules import DEFAULT_RULES, TienLenRules, pair_beats
-from probability.brute_force import brute_force_pair_counter_counts
+from games.tien_len.rules import DEFAULT_RULES, TienLenRules, beats
+from probability.brute_force import brute_force_counter_counts
+from probability.counter_probability import TWOS_WARNING, advance_layer, count_total_allocations, safe_rank_transitions
 from probability.pair_probability import (
-    PAIR_OF_TWOS_WARNING,
-    advance_layer,
     calculate_pair_counter_probability,
     calculate_pair_counter_probability_from_unknown,
-    count_total_allocations,
-    safe_rank_transitions,
 )
 
 FOURS = tuple(parse_cards("4S 4H"))
@@ -45,7 +42,7 @@ def exact(unknown, counts, pair=FOURS, eligible=None, rules=DEFAULT_RULES):
 
 def assert_matches_brute_force(unknown, counts, pair=FOURS, eligible=None, rules=DEFAULT_RULES):
     result = exact(unknown, counts, pair, eligible, rules)
-    reference = brute_force_pair_counter_counts(unknown, counts, pair, eligible, rules)
+    reference = brute_force_counter_counts(unknown, counts, pair, eligible, rules)
     assert (result.total_allocations, result.safe_allocations) == (
         reference.total_allocations,
         reference.safe_allocations,
@@ -143,11 +140,11 @@ def test_same_rank_transitions_depend_on_which_suits_are_unknown():
 
 
 @pytest.mark.parametrize("seed", range(5))
-def test_with_supported_rules_safety_within_a_rank_depends_only_on_counts(seed):
-    # README section 11: at the proposed pair's rank at most two cards are unknown, so for the
-    # rules implemented so far all assignments with the same counts are equally safe, and each
-    # transition weight is either 0 or the multinomial k! / (x! y! z!). The DP still enumerates
-    # assignments, which stays correct for rule variants where this shortcut would fail.
+def test_for_pairs_safety_within_a_rank_depends_only_on_counts(seed):
+    # README section 11: at the proposed pair's rank at most two cards are unknown, so for pairs
+    # all assignments with the same counts are equally safe, and each transition weight is either
+    # 0 or the multinomial k! / (x! y! z!). Singles break this (see test_singles_and_triples.py),
+    # which is why the DP enumerates assignments rather than multiplying multinomials.
     rng = random.Random(6000 + seed)
     for _ in range(40):
         pair = random_pair(rng)
@@ -277,7 +274,7 @@ def test_opening_lead_counts_are_exact_integers():
     # Every other rank is below 2, so only 2C 2H can beat 2S 2D: P = 3 * C(13,2) / C(39,2) = 6/19.
     assert result.total_allocations == 84_478_098_072_866_400
     assert result.probability == both_cards_together((13, 13, 13)) == Fraction(6, 19)
-    assert PAIR_OF_TWOS_WARNING in result.limitations
+    assert TWOS_WARNING in result.limitations
 
 
 def test_opening_lead_with_three_unknown_cards_of_the_only_stronger_rank():
@@ -420,7 +417,7 @@ def test_a_stronger_proposed_pair_is_never_easier_to_beat(seed):
     for _ in range(8):
         first = random_pair(rng)
         second = random_pair(rng, excluded=frozenset(first))
-        weaker, stronger = (first, second) if pair_beats(second, first) else (second, first)
+        weaker, stronger = (first, second) if beats(second, first) else (second, first)
         unknown = random_unknown(rng, weaker, max_unknown=20, excluded=frozenset(stronger))
         counts = random_composition(rng, len(unknown), 3)
         assert exact(unknown, counts, stronger).probability <= exact(unknown, counts, weaker).probability
@@ -481,5 +478,5 @@ def test_result_dictionary_has_the_specified_fields():
 def test_only_a_pair_of_twos_carries_the_chopping_warning():
     twos = exact(cards("2C 2H"), (2, 0, 0), pair=tuple(cards("2S 2D")))
     assert twos.probability == 1
-    assert PAIR_OF_TWOS_WARNING in twos.limitations
-    assert PAIR_OF_TWOS_WARNING not in exact(cards("KS KH AS AH"), (2, 2, 0)).limitations
+    assert TWOS_WARNING in twos.limitations
+    assert TWOS_WARNING not in exact(cards("KS KH AS AH"), (2, 2, 0)).limitations

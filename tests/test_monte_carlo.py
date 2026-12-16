@@ -8,7 +8,7 @@ import random
 import pytest
 
 from core.cards import FULL_DECK, parse_cards
-from probability.monte_carlo import MonteCarloEstimate, estimate_pair_counter_probability
+from probability.monte_carlo import MonteCarloEstimate, estimate_counter_probability
 from probability.pair_probability import calculate_pair_counter_probability_from_unknown
 
 FOURS = parse_cards("4S 4H")
@@ -17,27 +17,27 @@ TWO_COUNTERS = parse_cards("KS KH AS AH 3S 3C 5S 6S 7S 8S 9S 10S")
 
 def assert_estimate_agrees_with_exact(unknown, counts, pair, eligible, trials, seed):
     exact = calculate_pair_counter_probability_from_unknown(unknown, counts, pair, eligible).probability
-    estimate = estimate_pair_counter_probability(unknown, counts, pair, eligible, trials=trials, seed=seed)
+    estimate = estimate_counter_probability(unknown, counts, pair, eligible, trials=trials, seed=seed)
     low, high = estimate.wilson_interval(z=4.0)
     assert low <= float(exact) <= high
     return estimate
 
 
 def test_same_seed_gives_the_same_estimate():
-    first = estimate_pair_counter_probability(TWO_COUNTERS, (5, 4, 3), FOURS, trials=2000, seed=7)
-    second = estimate_pair_counter_probability(TWO_COUNTERS, (5, 4, 3), FOURS, trials=2000, seed=7)
+    first = estimate_counter_probability(TWO_COUNTERS, (5, 4, 3), FOURS, trials=2000, seed=7)
+    second = estimate_counter_probability(TWO_COUNTERS, (5, 4, 3), FOURS, trials=2000, seed=7)
     assert first == second
 
 
 def test_a_random_seed_is_recorded_so_the_run_can_be_repeated():
-    estimate = estimate_pair_counter_probability(TWO_COUNTERS, (5, 4, 3), FOURS, trials=200)
-    repeated = estimate_pair_counter_probability(TWO_COUNTERS, (5, 4, 3), FOURS, trials=200, seed=estimate.seed)
+    estimate = estimate_counter_probability(TWO_COUNTERS, (5, 4, 3), FOURS, trials=200)
+    repeated = estimate_counter_probability(TWO_COUNTERS, (5, 4, 3), FOURS, trials=200, seed=estimate.seed)
     assert repeated == estimate
 
 
 def test_certain_and_impossible_events():
-    certain = estimate_pair_counter_probability(parse_cards("KS KH"), (2, 0, 0), FOURS, trials=500, seed=1)
-    impossible = estimate_pair_counter_probability(TWO_COUNTERS, (5, 4, 3), FOURS, (False,) * 3, trials=500, seed=1)
+    certain = estimate_counter_probability(parse_cards("KS KH"), (2, 0, 0), FOURS, trials=500, seed=1)
+    impossible = estimate_counter_probability(TWO_COUNTERS, (5, 4, 3), FOURS, (False,) * 3, trials=500, seed=1)
     assert certain.probability == 1
     assert impossible.probability == 0
 
@@ -82,4 +82,4 @@ def test_wilson_interval_is_well_formed():
 @pytest.mark.parametrize("trials", [0, -5, 1.5, True])
 def test_invalid_trial_counts_are_rejected(trials):
     with pytest.raises(ValueError):
-        estimate_pair_counter_probability(TWO_COUNTERS, (5, 4, 3), FOURS, trials=trials, seed=1)
+        estimate_counter_probability(TWO_COUNTERS, (5, 4, 3), FOURS, trials=trials, seed=1)

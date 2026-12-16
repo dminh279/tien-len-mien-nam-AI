@@ -1,12 +1,16 @@
-"""Tiến Lên Miền Nam rules needed for Stage 1A: comparing ordinary pairs.
+"""Tiến Lên Miền Nam rules for ordinary same-rank combinations: singles, pairs and triples.
+
+One, two or three cards of the same rank form a single, a pair or a triple. In
+ordinary play such a combination can only be beaten by a combination of the same
+kind that is stronger: a higher rank, or the same rank with a stronger highest suit.
 
 Every rule choice that varies between Tiến Lên implementations is collected in
 :class:`TienLenRules`, so it can be changed in one place.
 
-Only ordinary pair-versus-pair comparison is implemented. Special chopping
-combinations (for example four of a kind or consecutive pairs beating a pair of
-2s) are deliberately absent: their rules differ between platforms and they are
-a planned, separate extension.
+Special chopping combinations (for example four of a kind or consecutive pairs
+beating 2s) and multi-rank combinations (straights, consecutive pairs) are
+deliberately absent. Their rules differ between platforms, and they are planned,
+separate extensions.
 """
 
 from collections.abc import Iterable, Sequence
@@ -26,13 +30,19 @@ from core.cards import (
     validate_card,
 )
 
+SINGLE = "single"
+PAIR = "pair"
+TRIPLE = "triple"
+SAME_RANK_KINDS = {1: SINGLE, 2: PAIR, 3: TRIPLE}
+"""The kind of combination formed by one, two or three distinct cards of one rank."""
+
 RANK_OF_TWOS = RANK_LABELS.index("2")
-"""2s are the highest rank, and the only rank that special chopping combinations target."""
+"""2s are the highest rank, and the rank that special chopping combinations target."""
 
 
 @dataclass(frozen=True)
 class TienLenRules:
-    """Configurable rule options that affect ordinary pair comparisons.
+    """Configurable rule options for comparing singles, pairs and triples.
 
     suit_order:
         Suit indices from weakest to strongest. The default ♠ < ♣ < ♦ < ♥ is the
@@ -40,7 +50,9 @@ class TienLenRules:
     same_rank_pairs_compare_by_suit:
         If True (the default), a pair can beat a pair of the same rank when its
         highest card has a stronger suit, so 7♣7♥ beats 7♠7♦. If False, only a
-        pair of strictly higher rank can beat a pair.
+        pair of strictly higher rank can beat a pair. The option affects pairs
+        only: singles of one rank are always compared by suit (that is how 7♥
+        beats 7♦), and two triples of one rank cannot exist at the same time.
     """
 
     suit_order: tuple[int, ...] = (SPADES, CLUBS, DIAMONDS, HEARTS)
@@ -58,55 +70,80 @@ class TienLenRules:
 DEFAULT_RULES = TienLenRules()
 
 
+def same_rank_kind(cards: Sequence[int]) -> str | None:
+    """``'single'``, ``'pair'`` or ``'triple'`` for one to three distinct cards of one rank, otherwise None."""
+    if not 1 <= len(cards) <= 3:
+        return None
+    checked = [validate_card(card) for card in cards]
+    if len(set(checked)) != len(checked) or len({rank_of(card) for card in checked}) != 1:
+        return None
+    return SAME_RANK_KINDS[len(checked)]
+
+
 def is_pair(cards: Sequence[int]) -> bool:
     """True if ``cards`` is exactly two distinct cards of the same rank."""
-    if len(cards) != 2:
-        return False
-    first, second = (validate_card(card) for card in cards)
-    return first != second and rank_of(first) == rank_of(second)
+    return same_rank_kind(cards) == PAIR
 
 
-def _require_pair(cards: Sequence[int], name: str) -> tuple[int, int]:
+def _require_move(cards: Sequence[int], name: str) -> tuple[str, tuple[int, ...]]:
+    cards = tuple(cards)
     for card in cards:
         validate_card(card)
-    if not is_pair(cards):
-        raise ValueError(f"{name} must be two distinct cards of the same rank, got [{cards_to_str(cards)}]")
-    return (cards[0], cards[1])
+    kind = same_rank_kind(cards)
+    if kind is None:
+        raise ValueError(
+            f"{name} must be a single, a pair or a triple (one to three distinct cards of the same rank), "
+            f"got [{cards_to_str(cards)}]"
+        )
+    return kind, cards
 
 
-def pair_strength(pair: Sequence[int], rules: TienLenRules = DEFAULT_RULES) -> tuple[int, int]:
-    """Comparison key of a pair: (rank index, suit strength of its highest card).
+def _strength(cards: Sequence[int], rules: TienLenRules) -> tuple[int, int]:
+    return (rank_of(cards[0]), max(rules.suit_strength(suit_of(card)) for card in cards))
 
-    A pair beats another pair exactly when its key is larger (with the
-    same-rank option enabled). Comparing raw card IDs is not used, because the
-    configured suit order may differ from the encoding order.
+
+def move_strength(cards: Sequence[int], rules: TienLenRules = DEFAULT_RULES) -> tuple[int, int]:
+    """Comparison key of a single, pair or triple: (rank index, suit strength of its highest card).
+
+    Raw card IDs are not compared, because the configured suit order may differ
+    from the encoding order.
     """
-    first, second = _require_pair(pair, "pair")
-    highest_suit = max(rules.suit_strength(suit_of(first)), rules.suit_strength(suit_of(second)))
-    return (rank_of(first), highest_suit)
+    _, cards = _require_move(cards, "move")
+    return _strength(cards, rules)
 
 
-def pair_beats(challenger: Sequence[int], target: Sequence[int], rules: TienLenRules = DEFAULT_RULES) -> bool:
-    """True if the pair ``challenger`` may be played on top of the pair ``target``.
+def beats(challenger: Sequence[int], target: Sequence[int], rules: TienLenRules = DEFAULT_RULES) -> bool:
+    """True if ``challenger`` may be played on top of ``target`` in ordinary play.
 
-    * A pair of higher rank beats a pair of lower rank, whatever the suits.
-    * For two pairs of the same rank, the pair whose highest card has the
-      stronger suit wins (unless ``rules.same_rank_pairs_compare_by_suit`` is off).
+    * Only the same kind can be played: a single on a single, a pair on a pair,
+      a triple on a triple.
+    * A higher rank wins, whatever the suits.
+    * Within one rank, the stronger highest suit wins. For pairs this applies only
+      when ``rules.same_rank_pairs_compare_by_suit`` is on.
     """
-    challenger_rank, challenger_suit = pair_strength(challenger, rules)
-    target_rank, target_suit = pair_strength(target, rules)
+    challenger_kind, challenger = _require_move(challenger, "challenger")
+    target_kind, target = _require_move(target, "target")
     if set(challenger) & set(target):
-        raise ValueError("the two pairs share a card, which is impossible in a real deal")
+        raise ValueError("the two combinations share a card, which is impossible in a real deal")
+    if challenger_kind != target_kind:
+        return False
+    challenger_rank, challenger_suit = _strength(challenger, rules)
+    target_rank, target_suit = _strength(target, rules)
     if challenger_rank != target_rank:
         return challenger_rank > target_rank
-    return rules.same_rank_pairs_compare_by_suit and challenger_suit > target_suit
+    if target_kind == PAIR and not rules.same_rank_pairs_compare_by_suit:
+        return False
+    return challenger_suit > target_suit
 
 
-def hand_contains_beating_pair(hand: Iterable[int], target: Sequence[int], rules: TienLenRules = DEFAULT_RULES) -> bool:
-    """True if some two cards of ``hand`` form a pair that beats ``target``.
+def hand_contains_beating_move(hand: Iterable[int], target: Sequence[int], rules: TienLenRules = DEFAULT_RULES) -> bool:
+    """True if some cards of ``hand`` form a combination of ``target``'s kind that beats it.
 
-    This is the literal definition: try every 2-card subset of the hand. It is
-    used both for one rank's cards (inside the dynamic programme) and for whole
-    hands (inside the brute-force reference).
+    This is the literal definition: try every subset of the hand with as many
+    cards as ``target``. It is used both for one rank's cards (inside the dynamic
+    programme) and for whole hands (inside the brute-force reference).
     """
-    return any(is_pair(cards) and pair_beats(cards, target, rules) for cards in combinations(hand, 2))
+    kind, target = _require_move(target, "target")
+    return any(
+        same_rank_kind(cards) == kind and beats(cards, target, rules) for cards in combinations(hand, len(target))
+    )

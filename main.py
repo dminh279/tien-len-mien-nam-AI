@@ -1,14 +1,15 @@
-"""Command-line interface for the Stage 1A pair-counter probability engine.
+"""Command-line interface for the counter-probability engine.
 
 Full game state (the unknown cards are derived for you):
 
-    python main.py --hand "4S 4H 9H 2S" --played "3D 3H ..." --opponents 5 4 3 --pair "4S 4H" --eligible y n y
+    python main.py --hand "4S 4H 9H 2S" --played "3D 3H ..." --opponents 5 4 3 --move "4S 4H" --eligible y n y
 
 Unknown cards given directly, handy for checking small worked examples:
 
-    python main.py --unknown "KS KH AS AH" --opponents 2 2 0 --pair "4S 4H"
+    python main.py --unknown "KS KH AS AH" --opponents 2 2 0 --move "4S 4H"
 
-Run without arguments to be prompted for each input.
+The move can be a single, a pair or a triple (``--pair`` is accepted as another
+name for ``--move``). Run without arguments to be prompted for each input.
 
 This is a standalone analysis tool: it does not connect to, read from or play
 on any game platform. Output is plain ASCII so it works in any Windows console.
@@ -20,13 +21,13 @@ from collections.abc import Sequence
 from fractions import Fraction
 
 from core.cards import cards_to_str, parse_cards
-from probability.monte_carlo import MonteCarloEstimate, estimate_pair_counter_probability
-from probability.pair_probability import (
-    PAIR_OF_TWOS_WARNING,
-    PairCounterResult,
-    calculate_pair_counter_probability,
-    calculate_pair_counter_probability_from_unknown,
+from probability.counter_probability import (
+    TWOS_WARNING,
+    CounterResult,
+    calculate_counter_probability,
+    calculate_counter_probability_from_unknown,
 )
+from probability.monte_carlo import MonteCarloEstimate, estimate_counter_probability
 
 _YES = {"y", "yes", "true", "1"}
 _NO = {"n", "no", "false", "0"}
@@ -57,8 +58,9 @@ def format_percentage(probability: Fraction) -> str:
     return f"{percent:.4f}%"
 
 
-def format_result(result: PairCounterResult) -> str:
-    lines = [f"Proposed move: {cards_to_str(result.proposed_pair)}", ""]
+def format_result(result: CounterResult) -> str:
+    kind = result.move_kind
+    lines = [f"Proposed move: {cards_to_str(result.proposed_move)} ({kind})", ""]
     for number, (count, eligible) in enumerate(zip(result.opponent_card_counts, result.eligible_opponents), start=1):
         if count == 0:
             status = "finished"
@@ -71,7 +73,7 @@ def format_result(result: PairCounterResult) -> str:
         f"Unknown cards ({result.unknown_card_count}): {cards_to_str(result.unknown_cards) or '-'}",
         "",
         "Event: At least one eligible opponent possesses",
-        "a stronger ordinary pair.",
+        f"a stronger ordinary {kind}.",
         "",
         f"Total possible allocations: {result.total_allocations:,}",
         f"Safe allocations: {result.safe_allocations:,}",
@@ -83,12 +85,12 @@ def format_result(result: PairCounterResult) -> str:
         "Assumption: Uniform distribution of unknown cards.",
         "",
         "Note: This measures whether an opponent can beat",
-        "the pair, not whether they will choose to do so.",
+        f"the {kind}, not whether they will choose to do so.",
         "",
         "Special chopping combinations are not included.",
     ]
-    if PAIR_OF_TWOS_WARNING in result.limitations:
-        lines += ["", "Warning: " + PAIR_OF_TWOS_WARNING]
+    if TWOS_WARNING in result.limitations:
+        lines += ["", "Warning: " + TWOS_WARNING]
     return "\n".join(lines)
 
 
@@ -112,21 +114,23 @@ def format_monte_carlo(estimate: MonteCarloEstimate, exact: Fraction) -> str:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
-            "Exact probability that at least one eligible opponent holds an ordinary pair "
-            "that beats your proposed pair (Tien Len Mien Nam, Stage 1A)."
+            "Exact probability that at least one eligible opponent holds a stronger single, pair or triple "
+            "than the one you propose (Tien Len Mien Nam)."
         ),
         epilog=(
             "Cards are written as rank + suit, e.g. 3S 4H 10D KC 2H (suits S C D H). "
             "Run with no arguments to be prompted for each input."
         ),
     )
-    parser.add_argument("--hand", help="your current cards, including the proposed pair")
+    parser.add_argument("--hand", help="your current cards, including the proposed move")
     parser.add_argument("--played", help="every card played so far (default: none)")
     parser.add_argument("--unknown", help="give the unknown cards directly instead of --hand and --played")
     parser.add_argument(
         "--opponents", type=int, nargs="+", metavar="N", help="cards remaining for each opponent, e.g. --opponents 5 4 3"
     )
-    parser.add_argument("--pair", help="the pair you are considering, e.g. '4S 4H'")
+    parser.add_argument(
+        "--move", "--pair", dest="move", help="the single, pair or triple you are considering, e.g. '7D' or '4S 4H'"
+    )
     parser.add_argument(
         "--eligible", nargs="+", metavar="Y/N", help="whether each opponent may still respond this round (default: all y)"
     )
@@ -139,42 +143,42 @@ def build_parser() -> argparse.ArgumentParser:
 
 def prompt_for_arguments() -> argparse.Namespace:
     print("Enter cards as rank + suit, e.g. 3S 4H 10D KC 2H (suits S C D H).")
-    hand = input("Your current hand (including the proposed pair): ")
+    hand = input("Your current hand (including the move you want to check): ")
     played = input("Cards played so far (blank if none): ")
     opponents = input("Cards remaining for opponents 1, 2 and 3 (e.g. 5 4 3): ")
-    pair = input("Proposed pair (e.g. 4S 4H): ")
+    move = input("Proposed move, a single, pair or triple (e.g. 7D or 4S 4H): ")
     eligible = input("May each opponent still respond this round? (e.g. y n y; blank = all y): ")
     return argparse.Namespace(
         hand=hand,
         played=played,
         unknown=None,
         opponents=parse_counts(opponents),
-        pair=pair,
+        move=move,
         eligible=eligible.replace(",", " ").split() or None,
         monte_carlo=None,
         seed=None,
     )
 
 
-def run_calculation(args: argparse.Namespace) -> PairCounterResult:
+def run_calculation(args: argparse.Namespace) -> CounterResult:
     if args.opponents is None:
         raise ValueError("give the opponents' remaining card counts with --opponents")
-    if args.pair is None:
-        raise ValueError("give the proposed pair with --pair")
-    pair = parse_cards(args.pair)
+    if args.move is None:
+        raise ValueError("give the proposed single, pair or triple with --move")
+    move = parse_cards(args.move)
     eligible = None if args.eligible is None else [parse_yes_no(token) for token in args.eligible]
 
     if args.unknown is not None:
         if args.hand is not None or args.played is not None:
             raise ValueError("use either --unknown or --hand/--played, not both")
-        return calculate_pair_counter_probability_from_unknown(parse_cards(args.unknown), args.opponents, pair, eligible)
+        return calculate_counter_probability_from_unknown(parse_cards(args.unknown), args.opponents, move, eligible)
 
     if args.hand is None:
         raise ValueError("give your hand with --hand (or the unknown cards with --unknown)")
     if eligible is None:
         eligible = [True] * len(args.opponents)
-    return calculate_pair_counter_probability(
-        parse_cards(args.hand), parse_cards(args.played or ""), args.opponents, pair, eligible
+    return calculate_counter_probability(
+        parse_cards(args.hand), parse_cards(args.played or ""), args.opponents, move, eligible
     )
 
 
@@ -185,10 +189,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         result = run_calculation(args)
         print(format_result(result))
         if args.monte_carlo is not None:
-            estimate = estimate_pair_counter_probability(
+            estimate = estimate_counter_probability(
                 result.unknown_cards,
                 result.opponent_card_counts,
-                result.proposed_pair,
+                result.proposed_move,
                 result.eligible_opponents,
                 result.rules,
                 trials=args.monte_carlo,
