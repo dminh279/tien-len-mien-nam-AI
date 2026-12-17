@@ -6,8 +6,13 @@ Run from the repository root:
     python -m ui --port 9000 --no-browser
 
 It listens on 127.0.0.1 only, so other computers cannot reach it. It serves the
-three files in ``ui/static`` and one JSON endpoint, ``POST /api/analyse``, which
-calls the probability engine. The engine knows nothing about this interface.
+three files in ``ui/static`` and three JSON endpoints from ``ui/game_api.py``:
+
+* ``POST /api/new-game``  start a game from the setup form
+* ``POST /api/game``      validate the page's game record, optionally applying one action
+* ``POST /api/report``    per-opponent odds for one of your moves
+
+The server keeps no game state: the page sends its game record with every request.
 """
 
 import argparse
@@ -18,7 +23,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from ui.analysis import analyse_position
+from ui.game_api import game_update, move_report, new_game
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 STATIC_FILES = {
@@ -27,7 +32,8 @@ STATIC_FILES = {
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
 }
-MAX_REQUEST_BYTES = 64 * 1024
+API_ROUTES = {"/api/new-game": new_game, "/api/game": game_update, "/api/report": move_report}
+MAX_REQUEST_BYTES = 256 * 1024
 DEFAULT_PORT = 8765
 
 
@@ -46,7 +52,8 @@ class RequestHandler(BaseHTTPRequestHandler):
         # Read the body before replying: closing a socket that still holds unread
         # data makes Windows reset the connection, and the client loses the reply.
         body = self._read_body()
-        if self.path != "/api/analyse":
+        handler = API_ROUTES.get(self.path)
+        if handler is None:
             self._send_json({"error": "not found"}, HTTPStatus.NOT_FOUND)
             return
         if body is None:
@@ -57,7 +64,7 @@ class RequestHandler(BaseHTTPRequestHandler):
         except (json.JSONDecodeError, UnicodeDecodeError):
             self._send_json({"ok": False, "error": "the request body is not valid JSON"}, HTTPStatus.BAD_REQUEST)
             return
-        self._send_json(analyse_position(payload))
+        self._send_json(handler(payload))
 
     def _read_body(self) -> bytes | None:
         """The request body, or None if it is missing or larger than MAX_REQUEST_BYTES."""
@@ -91,7 +98,7 @@ def make_server(port: int = DEFAULT_PORT) -> ThreadingHTTPServer:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Browser interface for the Tien Len pair-probability engine.")
+    parser = argparse.ArgumentParser(description="Browser interface for the Tien Len game tracker and odds.")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"port to listen on (default {DEFAULT_PORT})")
     parser.add_argument("--no-browser", action="store_true", help="do not open a browser window")
     args = parser.parse_args(argv)
@@ -102,7 +109,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"Could not listen on port {args.port} ({error}). Try another one with --port.")
         return 1
     url = f"http://127.0.0.1:{server.server_address[1]}/"
-    print(f"Tien Len pair probability is running at {url}  (press Ctrl+C to stop)")
+    print(f"Tien Len tracker is running at {url}  (press Ctrl+C to stop)")
     if not args.no_browser:
         webbrowser.open(url)
     try:

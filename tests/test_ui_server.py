@@ -9,11 +9,13 @@ import pytest
 
 from ui.server import make_server
 
-POSITION = {
-    "my_hand": "4S 4H 7D 9C JS JH KD 2C".split(),
-    "played": "3S 3C 3D 3H 5S 5C 6D 6H 8S 8C 10D 10H JC QH QS QC AS AD 2S 2D".split(),
-    "opponent_card_counts": [9, 7, 8],
-    "eligible_opponents": [True, True, True],
+SETUP = {
+    "hand": "3C 4S 5C 6D 7H 8S 9C 9D 10D JH QS KC 2H".split(),
+    "names": ["Lan", "Minh", "Tuan"],
+    "clockwise": True,
+    "three_spades_rule": True,
+    "first_play_3s": False,
+    "starter": 2,
 }
 
 
@@ -34,9 +36,10 @@ def get(url):
 
 
 def post(url, body):
-    request = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"}, method="POST")
+    data = body if isinstance(body, bytes) else json.dumps(body).encode("utf-8")
+    request = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"}, method="POST")
     try:
-        with urllib.request.urlopen(request, timeout=10) as response:
+        with urllib.request.urlopen(request, timeout=30) as response:
             return response.status, json.loads(response.read())
     except urllib.error.HTTPError as error:
         return error.code, json.loads(error.read())
@@ -44,9 +47,7 @@ def post(url, body):
 
 def test_serves_the_page_and_its_assets(base_url):
     status, content_type, body = get(base_url + "/")
-    assert status == 200
-    assert content_type.startswith("text/html")
-    assert "Tiến Lên" in body
+    assert status == 200 and content_type.startswith("text/html") and "Tiến Lên" in body
     assert get(base_url + "/app.js")[1].startswith("text/javascript")
     assert get(base_url + "/style.css")[1].startswith("text/css")
 
@@ -58,27 +59,27 @@ def test_only_the_three_page_files_are_served(base_url, path):
     assert error.value.code == 404
 
 
-def test_analyse_endpoint_returns_exact_probabilities(base_url):
-    status, data = post(base_url + "/api/analyse", json.dumps(POSITION).encode("utf-8"))
-    assert status == 200
-    assert data["ok"] is True
-    pairs = [move["probability"] for move in data["moves"] if move["kind"] == "pair"]
-    assert pairs == ["11651881/11685817", "1046/1265"]
+def test_a_game_through_the_api(base_url):
+    status, started = post(base_url + "/api/new-game", SETUP)
+    assert status == 200 and started["ok"] and started["view"]["current"] == 2
+    status, played = post(base_url + "/api/game", {"game": started["game"], "action": {"type": "play", "player": 2, "cards": ["3S"]}})
+    assert played["ok"] and played["view"]["current"] == 3
+    status, report = post(base_url + "/api/report", {"game": played["game"], "move": ["9C", "9D"]})
+    assert report["ok"] and len(report["report"]["opponents"]) == 3
 
 
-def test_invalid_positions_are_reported_not_crashed_on(base_url):
-    status, data = post(base_url + "/api/analyse", json.dumps({**POSITION, "opponent_card_counts": [1, 1, 1]}).encode())
-    assert status == 200
-    assert data["ok"] is False and "inconsistent" in data["error"]
+def test_rejected_actions_are_reported_not_crashed_on(base_url):
+    _, started = post(base_url + "/api/new-game", SETUP)
+    status, result = post(base_url + "/api/game", {"game": started["game"], "action": {"type": "pass", "player": 1}})
+    assert status == 200 and result["ok"] is False and "turn" in result["error"]
 
 
 @pytest.mark.parametrize("body", [b"not json", b""])
 def test_malformed_requests_get_400(base_url, body):
-    status, data = post(base_url + "/api/analyse", body)
-    assert status == 400
-    assert data["ok"] is False
+    status, data = post(base_url + "/api/game", body)
+    assert status == 400 and data["ok"] is False
 
 
-def test_other_post_paths_get_404(base_url):
-    status, _ = post(base_url + "/api/other", b"{}")
+def test_unknown_api_paths_get_404(base_url):
+    status, _ = post(base_url + "/api/analyse", b"{}")
     assert status == 404

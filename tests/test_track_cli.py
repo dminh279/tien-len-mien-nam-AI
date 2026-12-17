@@ -30,7 +30,8 @@ def test_a_short_game_with_analysis_hands_odds_history_and_undo(tmp_path):
         "quit",
     ])
     assert code == 0
-    assert "You hold" not in out  # flags were used, no setup questions
+    assert "Your 13 cards" not in out  # flags were used, so no setup questions
+    assert "You hold 3S, so you start." in out  # the 3S rule decides the starter, and says so
     assert "B passes." in out and "C plays 9S." in out
     assert "If you play 5D 5H (pair) now:" in out
     assert "no (passed)" in out
@@ -79,6 +80,31 @@ def test_unsupported_plays_explain_observation_mode_and_errors_are_reported():
     assert "You play 3S 5D (observation only)." in out
     assert "Error: cannot parse card 'XX'" in out
     assert code == 0
+
+
+def test_order_of_play_is_shown_and_the_starter_is_asked_not_assumed():
+    code, out = run(["B", "status", "quit"], argv=("--hand", "3C 4S 5C 6D 7H 8S 9C 9D 10D JH QS KC 2H"))
+    assert code == 0
+    assert "Who takes the first turn [You/A/B/C]: " in out
+    assert "Order of play: You -> A -> B -> C -> back to You. B starts the game." in out
+    assert "Order of play from here: B -> C -> You -> A" in out
+
+
+def test_counterclockwise_order_is_shown():
+    code, out = run(["quit"], argv=("--hand", HAND, "--counterclockwise", "--start", "You"))
+    assert "Order of play: You -> C -> B -> A -> back to You. You start the game." in out
+    assert "Order of play from here: You -> C -> B -> A" in out
+
+
+def test_naming_the_player_is_checked_against_the_turn_order():
+    code, out = run(
+        ["C 5H", "B 5H", "C pass", "A pass", "quit"],
+        argv=("--hand", "3C 4S 5C 6D 7H 8S 9C 9D 10D JH QS KC 2H", "--start", "B"),
+    )
+    assert "Error: it is B's turn, not C's. Order of play from here: B -> C -> You -> A." in out
+    assert "B plays 5H." in out and "C passes." in out
+    assert "Order of play from here: You -> A -> B -> C (passed)" in out
+    assert "Error: it is your turn, not A's." in out
 
 
 def test_cannot_pass_when_leading():

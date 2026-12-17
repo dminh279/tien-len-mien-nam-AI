@@ -3,84 +3,105 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Tiến Lên odds</title>
+  <title>Tiến Lên tracker</title>
   <link rel="stylesheet" href="/style.css">
 </head>
-<body data-phase="setup">
+<body data-view="setup">
   <header>
-    <h1>Tiến Lên Miền Nam: odds</h1>
-    <p class="subtitle">Exact chance that an opponent <em>can</em> beat the single, pair or triple you play</p>
+    <h1>Tiến Lên Miền Nam: game tracker</h1>
+    <p class="subtitle">Follow the game turn by turn, and see the exact chance that an opponent <em>can</em> beat your move</p>
   </header>
 
-  <div id="banner" class="banner" aria-live="polite"></div>
+  <!-- Step 1: set up the game -->
+  <main class="setup-only">
+    <section class="panel" aria-labelledby="cards-heading">
+      <h2 id="cards-heading">1. Your 13 cards</h2>
+      <p class="hint">Click each card you were dealt; click again to take it out.</p>
+      <div id="setup-deck" class="deck"></div>
+      <p id="setup-count" class="status"></p>
+    </section>
 
-  <main>
+    <section class="panel" aria-labelledby="table-setup-heading">
+      <h2 id="table-setup-heading">2. Seating and who starts</h2>
+      <p class="hint">Name the opponents in the order they sit, going clockwise from you.</p>
+      <div class="name-row">
+        <label>Next to you, clockwise<input id="name-1" maxlength="12"></label>
+        <label>Opposite you<input id="name-2" maxlength="12"></label>
+        <label>On your other side<input id="name-3" maxlength="12"></label>
+      </div>
+      <fieldset class="choice">
+        <legend>Direction of play</legend>
+        <label><input type="radio" name="direction" value="clockwise"> <span id="label-clockwise"></span></label>
+        <label><input type="radio" name="direction" value="counterclockwise"> <span id="label-counterclockwise"></span></label>
+      </fieldset>
+      <label class="check"><input type="checkbox" id="rule-3s"> Whoever holds 3♠ starts (usual in the first game)</label>
+      <label class="check" id="first-play-row"><input type="checkbox" id="rule-first-3s"> The first play must include 3♠</label>
+      <div id="starter-row" class="starter-row"></div>
+      <p id="order-preview" class="order-preview"></p>
+      <button type="button" id="start-game">Start the game</button>
+      <p id="setup-error" class="error" role="alert"></p>
+      <p class="hint load-row">Or continue a saved game (from this page or <code>track.py</code>):
+        <input type="file" id="load-setup" accept=".json,application/json"></p>
+    </section>
+  </main>
+
+  <!-- Step 2: play, turn by turn -->
+  <div id="banner" class="banner play-only" aria-live="polite"></div>
+  <main class="play-only">
     <section class="panel" aria-labelledby="table-heading">
       <div class="panel-head">
         <h2 id="table-heading">The table</h2>
         <div class="actions">
           <button type="button" id="undo" class="secondary">Undo</button>
-          <button type="button" id="edit-setup" class="secondary play-only">Edit setup</button>
+          <button type="button" id="save" class="secondary">Save</button>
+          <button type="button" id="load" class="secondary">Load</button>
+          <input type="file" id="load-play" accept=".json,application/json" hidden>
           <button type="button" id="new-game" class="secondary">New game</button>
         </div>
       </div>
-
+      <div id="seats" class="seats" aria-label="Order of play from here"></div>
+      <div id="table-area" class="table-area"></div>
+      <div id="action" class="action" aria-live="polite"></div>
       <div id="deck" class="deck" aria-label="All 52 cards"></div>
       <div class="legend" aria-hidden="true">
         <span><i class="swatch in-hand"></i>your hand</span>
-        <span><i class="swatch played"></i>played</span>
-        <span><i class="swatch unknown"></i>unseen (held by opponents)</span>
-        <span class="play-only"><i class="swatch selected"></i>picked</span>
-      </div>
-
-      <p id="status" class="status" role="status"></p>
-
-      <details id="midgame" class="midgame setup-only">
-        <summary>Joining a game that has already started?</summary>
-        <p class="hint">Pick your current cards as usual. Then tick the box below and click every card that has
-          already been played, and set how many cards each opponent holds now.</p>
-        <label class="check"><input type="checkbox" id="mark-played"> Clicking a card in the grid marks it as already played</label>
-        <div id="setup-counts" class="opponents"></div>
-      </details>
-
-      <div class="play-only">
-        <div class="subhead">
-          <h3>Opponents</h3>
-          <button type="button" id="new-round" class="secondary">New round</button>
-        </div>
-        <div id="opponents" class="opponents"></div>
+        <span><i class="swatch played"></i>played (letter = who)</span>
+        <span><i class="swatch fixed"></i>known owner</span>
+        <span><i class="swatch unknown"></i>unseen</span>
+        <span><i class="swatch picked"></i>picked</span>
       </div>
     </section>
 
     <section class="panel" aria-labelledby="hand-heading">
       <h2 id="hand-heading">Your hand</h2>
       <div id="hand" class="hand" aria-label="Your hand"></div>
+      <div id="selection" class="selection" aria-live="polite"></div>
 
-      <div class="play-only">
-        <div id="selection" class="selection" aria-live="polite"></div>
-        <div class="hand-actions">
-          <button type="button" id="play-selected">Play these cards</button>
-          <button type="button" id="clear-selection" class="secondary">Clear</button>
-        </div>
+      <h3>Every move in your hand</h3>
+      <p class="hint">Chance that an opponent who may still respond this round can beat it. <span id="moves-hint"></span></p>
+      <div id="moves" class="moves"></div>
 
-        <h3>Every move in your hand</h3>
-        <div id="moves" class="moves"></div>
+      <h3>What is known about the opponents</h3>
+      <div id="knowledge" class="knowledge"></div>
 
-        <details class="notes">
-          <summary>What these numbers mean</summary>
-          <ul>
-            <li>Each number is the chance that at least one opponent who may still respond this round <strong>holds</strong>
-              a stronger combination of the same kind. That is P(can beat), not whether they <strong>will</strong>
-              play it, and not your chance of winning.</li>
-            <li>A low number is not a recommendation. Keeping strong cards to regain control later can matter more.</li>
-            <li>For a single, any unseen stronger card held by an opponent who may respond is enough. With everyone
-              still in the round, a single is therefore almost always 0% or 100%.</li>
-            <li>Every way of dealing the unseen cards is treated as equally likely. Passes are not treated as evidence
-              about an opponent's hand.</li>
-            <li>Special chopping combinations (four of a kind, consecutive pairs) and straights are not counted yet.</li>
-          </ul>
-        </details>
-      </div>
+      <details class="history">
+        <summary>History</summary>
+        <ol id="history"></ol>
+      </details>
+
+      <details class="notes">
+        <summary>What these numbers mean</summary>
+        <ul>
+          <li>Each number is the chance that an opponent <strong>holds</strong> a stronger combination of the same kind:
+            P(can beat). Whether they <strong>will</strong> play it, and your chance of winning, are not modelled.</li>
+          <li>"Can beat it now" counts only opponents who have not passed this round. A passed opponent can still hold a
+            stronger combination for a later round.</li>
+          <li>Every way of dealing the unseen cards that fits the known facts is treated as equally likely. Passes are
+            recorded but never treated as proof.</li>
+          <li>A low number is not a recommendation: keeping strong cards to regain control can matter more.</li>
+          <li>Straights, four of a kind, consecutive pairs and chopping counters are not calculated yet.</li>
+        </ul>
+      </details>
     </section>
   </main>
 

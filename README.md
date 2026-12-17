@@ -11,8 +11,9 @@ It does three things:
   that at least one opponent holds a stronger single, pair or triple than the one you propose to
   play.
 * **Stage 1B, game tracker.** It follows a real game from the deal: seating, turn order, who
-  starts, passes, rounds and every card each player reveals. You only type what each player
-  does.
+  starts, passes, rounds and every card each player reveals. You only record what each player
+  does, by typing in a terminal (`python track.py`) or by clicking in a browser
+  (`python -m ui`).
 * **Stage 1C, hand reconstruction.** It builds up each opponent's original hand as they reveal
   cards and keeps the hard facts about who must hold what. It then answers per-opponent questions
   with the same exact algorithm.
@@ -137,7 +138,7 @@ Windows 11, and has no runtime dependencies; pytest is needed only for the tests
 python -m venv .venv
 .venv\Scripts\Activate.ps1                  # macOS/Linux: source .venv/bin/activate
 python -m pip install pytest
-python -m pytest                            # 460 tests, about 15 seconds
+python -m pytest                            # 467 tests, about 20 seconds
 python benchmarks/benchmark_pair_probability.py
 python benchmarks/benchmark_tracker.py
 ```
@@ -156,12 +157,19 @@ The tracker asks a few setup questions:
 4. Whether the 3♠ opening rule applies.
 5. Who starts. You don't need to answer this one if you hold 3♠ under that rule.
 
-After that you only type what each player does. The prompt always says whose turn it is.
+Nothing about the order is assumed. The tracker prints the order of play when the game starts,
+for example "Order of play: You -> A -> B -> C -> back to You. B starts the game." It never takes
+the first-listed player, or you, as the starter: it asks, unless the 3♠ rule settles it. After
+that you only type what each player does. The prompt says whose turn it is, and every status
+shows the order of play from there, for example `Order of play from here: B -> C -> You -> A`.
+Players who have passed in the current round are marked, because they are skipped until someone
+wins the round.
 
 | Command | Effect |
 |---|---|
 | `7S 7H` or `play 7S 7H` | the player whose turn it is plays these cards |
 | `pass` | the player whose turn it is passes |
+| `B 7S 7H`, `C pass` | the same, naming the player; refused with the order of play if it is not their turn |
 | `observe <cards>` | record a play the tracker cannot validate, marked observation-only |
 | `analyse <cards>` | per-opponent and combined odds for one of your singles, pairs or triples; nothing is played |
 | `hands` | what is known about each opponent's hand |
@@ -169,7 +177,8 @@ After that you only type what each player does. The prompt always says whose tur
 | `history` | every action, with its round and the cards left afterwards |
 | `status`, `undo`, `reset`, `save FILE`, `load FILE`, `help`, `quit` | as named |
 
-You can skip the questions with flags:
+You can skip the questions with flags. Without `--start` you are still asked who takes the first
+turn, unless the 3♠ rule decides it:
 
 ```powershell
 python track.py --hand "3C 4S 5C 6D 7H 8S 9C 9D 10D JH QS KC 2H" --names A B C --start B --three-spades-rule
@@ -182,6 +191,8 @@ and in round 2 you and B have passed:
 ```text
 ROUND 2
 Current turn: C
+Order of play from here: C -> You (passed) -> A -> B (passed)
+(Players who passed are skipped until someone wins the round.)
 Table: single 9H, played by A
 
   You  13 cards  passed
@@ -205,13 +216,57 @@ C's turn > odds
 Known for certain: 3S with B.
 ```
 
+### Tracking a game in the browser
+
+```powershell
+python -m ui
+```
+
+This opens a page that follows the same game by clicking, with the same tracker underneath. The
+server listens on 127.0.0.1 only, so the page is reachable from your own machine and nowhere
+else.
+
+1. **Setup.**
+   * Click your 13 cards.
+   * Name the opponents in the order they sit, going clockwise from you.
+   * Choose the direction of play and whether the 3♠ rule applies.
+   * Say who takes the first turn. The page asks unless the 3♠ rule settles it. It never
+     picks anyone itself, and **Start the game** stays disabled until you choose.
+
+   A preview shows the result, for example "Order of play: You → Lan → Minh → Tuan → back to
+   You. Minh starts, so the first turns go Minh → Tuan → You → Lan."
+2. **Play.** A banner says whose turn it is and gives the order of play from there. Players who
+   passed this round are marked, because they are skipped.
+   * On an opponent's turn, click the cards they played in the grid of all 52 cards and press
+     "Minh played these", or press "Minh passed".
+   * On your turn, pick cards in your hand and press **Play these cards** or **Pass**.
+3. **Checks.** Every action goes through the tracker.
+   * An out-of-turn action, or a play that does not beat the table, is refused with the reason,
+     and nothing is recorded.
+   * A play the tracker cannot validate can still be recorded as observation-only after a
+     second click.
+4. **Odds.**
+   * Picking a single, pair or triple from your hand shows the same per-opponent table as
+     `analyse`: holds a stronger one, may respond now, can beat it now, and the combined values.
+   * The list of every move in your hand greys out, on your turn, the moves that do not beat
+     the table.
+   * Side panels show what is known about each opponent's hand and the history.
+5. **Undo, Save, Load, New game.**
+   * **Undo** takes back the last action.
+   * **Save** downloads the game as JSON in the same format as `track.py`'s `save`, so a game
+     can move between the page and the terminal in either direction.
+   * **New game** asks for a second click. It then keeps the names and the direction of play
+     and asks again for the new hand and who starts.
+
+The page keeps the game record in the browser and sends it with every request, so a reload or a
+server restart loses nothing. The server keeps no state: it replays the record with
+`GameTracker`, applies the action and returns the new record with everything the page displays.
+
 ### Other interfaces
 
 * **One-off questions:** `python main.py --unknown "KS KH AS AH" --opponents 2 2 0 --move "4S 4H"`
   prints 1/3. `--hand/--played` derives the unknown cards from a snapshot, and `python main.py`
   asks for each input.
-* **Browser page:** `python -m ui` opens a page where you pick your cards and record plays by
-  clicking. It uses the snapshot engine and is not yet connected to the new tracker (section 16).
 
 ### Python API
 
@@ -716,7 +771,7 @@ K♠ than 5♦; that would need evidence beyond hard facts. The tests check thre
 The Stage 1A cases still hold: test cases 1–4, the opening-lead closed forms 6/19 and 534/703,
 singles (20/21), and triples (3/44, 13/70).
 
-### 12.3 The test suite (460 tests, `python -m pytest`)
+### 12.3 The test suite (467 tests, `python -m pytest`)
 
 | Area | What is tested |
 |---|---|
@@ -726,7 +781,7 @@ singles (20/21), and triples (3/44, 13/70).
 | Rules | all six combination kinds; ordinary comparison; every chopping relation and its switch; opening rules; observation-only plays; illegal versus unsupported |
 | Probability integration | unchanged results without constraints; eligibility derived from the game; targets never changing eligibility or the game; ineligible opponents keeping their cards; individual and combined values; fixed cards in comparisons; consistent numerator and denominator; infeasible constraints rejected; 200 random constrained states equal to brute force; card-ownership marginals equal to brute force |
 | Random complete games | 40 seeded games, every hard fact checked against the true deal after every event; save/load and replay give identical states; undoing every action returns to the deal; analysis coherent mid-game |
-| Interfaces | the tracker CLI (scripted sessions, setup questions, save/load, observation-only, errors, game over), the original CLI, and the browser page's analysis and server |
+| Interfaces | the tracker CLI (scripted sessions, setup questions, the order of play shown clockwise and counterclockwise, the starter asked rather than assumed, named players checked against the turn order, save/load, observation-only, errors, game over), the original CLI, and the browser page's API and server (seating and direction, the starter asked rather than assumed, actions following the turn order, refused and observation-only actions, undo as a shorter record, corrupted records, moves that do not beat the table, odds equal to the engine's) |
 | Stage 1A material | all the earlier tests, unchanged |
 
 ### 12.4 Mutation checks
@@ -857,7 +912,7 @@ changes an agreed algorithm.
    chopping counters.
 10. **The existing "GameState" was a one-off snapshot,** `PlayerView`, not a running game. Rather
     than stretch it, the tracker is a separate event-sourced module. `PlayerView` remains for
-    one-off questions and the browser page.
+    one-off questions (`main.py`). The browser page now runs on the tracker too.
 11. **A rejection rule implied by the invariants.** It was missing from the list of rejected
     plays: an opponent cannot play more genuinely unknown cards than their unknown slots. For
     example, if B's last card must be 3♠, B cannot play anything else. The tracker enforces it.
@@ -886,6 +941,12 @@ changes an agreed algorithm.
   * The denominator is `M!/∏ m_i!` for fixed facts.
 * **A stable opponent order.** Masks follow ascending opponent ID, independent of turn order and
   of which seat is yours.
+* **A stateless browser server.**
+  * The page posts the game record (the `track.py` save format) with every request, and the
+    server replays it with the tracker.
+  * The page and the terminal therefore share one format and one set of rules.
+  * There is no server-side session that a reload, a restart or a second tab could put out of
+    step.
 * **Validation separate from probability.**
   * `combinations.py` decides legality, `tracker.py` applies the rules of play, and
     `probability/` only counts.
@@ -909,8 +970,8 @@ changes an agreed algorithm.
   places 2–4: the game ends at the first player out. Plays it cannot validate can only be
   recorded as observation-only.
 * **Game format.** The tracker assumes four players dealt 13 cards each from one 52-card deck.
-* **Browser page.** It still uses its own snapshot model, not the event-sourced tracker. Moving it
-  onto the tracker is future work.
+* **Browser page.** It keeps one game per browser profile; use Save to keep others. The server
+  is meant for your own machine: it has no accounts and listens on 127.0.0.1 only.
 * **Brute force.** It is practical only up to about 300,000 allocations, about 14 unknown cards.
 * **Python versions.** The code is tested on CPython 3.12.10 only; `pyproject.toml` declares
   Python ≥ 3.10.
@@ -938,7 +999,7 @@ core/
 games/tien_len/
   rules.py                 TienLenRules; singles, pairs and triples: kinds, strength, beats
   combinations.py          all six combination kinds, ordinary comparison, ChoppingRules
-  game_state.py            PlayerView: a validated one-off snapshot (used by main.py and the page)
+  game_state.py            PlayerView: a validated one-off snapshot (used by main.py)
   tracker.py               Stage 1B/1C: GameSetup, events, GameState, GameTracker, reconstruction
 probability/
   query.py                 CounterQuery: cards, counts, move, eligibility, target, fixed owners
@@ -947,8 +1008,11 @@ probability/
   tracker_analysis.py      eligibility from the game, per-opponent reports, card ownership
   brute_force.py           independent exhaustive references (counters and ownership)
   monte_carlo.py           secondary Monte Carlo estimator with Wilson intervals
-ui/                        the browser page (python -m ui)
-tests/                     460 pytest tests, including the random-game simulator
+ui/
+  server.py                the local web server (python -m ui), 127.0.0.1 only
+  game_api.py              the page's JSON API: replays the posted game record with the tracker
+  static/                  the page itself: index.html, app.js, style.css
+tests/                     467 pytest tests, including the random-game simulator
 benchmarks/
   benchmark_pair_probability.py   DP timings and brute-force agreement
   benchmark_tracker.py            tracker and Stage 1C query timings

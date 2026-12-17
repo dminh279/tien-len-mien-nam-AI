@@ -45,12 +45,13 @@ from probability.tracker_analysis import card_ownership, counter_report
 HELP = """Commands:
   7S 7H  or  play 7S 7H   the player whose turn it is plays these cards
   pass                     the player whose turn it is passes
+  B 7S 7H  /  C pass       the same, naming the player: refused if it is not their turn
   observe <cards>          record a play the tracker cannot validate (observation only)
   analyse <cards>          odds that opponents can beat this single, pair or triple of yours
   hands                    what is known about each opponent's hand
   odds                     who is likely to hold the cards you have not seen
   history                  every action so far
-  status                   the table, whose turn it is and the card counts
+  status                   whose turn it is, the order of play from here, the table and card counts
   undo                     take back the last action
   reset                    start this game again from the deal
   save FILE / load FILE    save the game as JSON, or load one
@@ -93,6 +94,23 @@ class TrackerShell:
 
     # ---- display -------------------------------------------------------------------------
 
+    def order_text(self) -> str:
+        """The order of play starting from the player whose turn it is, e.g. 'B -> C -> You (passed) -> A'."""
+        state = self.state
+        order = state.setup.turn_order
+        first = state.current_player_id if not state.is_finished else state.setup.starting_player_id
+        start = order.index(first)
+        rotated = order[start:] + order[:start]
+        return " -> ".join(self.name(p) + (" (passed)" if p in state.passed else "") for p in rotated)
+
+    def setup_summary(self) -> str:
+        setup = self.tracker.setup
+        cycle = " -> ".join(self.name(p) for p in setup.turn_order)
+        return (
+            f"Order of play: {cycle} -> back to {self.name(setup.turn_order[0])}. "
+            f"{self.says(setup.starting_player_id, 'start')} the game."
+        )
+
     def status_text(self) -> str:
         state = self.state
         setup = state.setup
@@ -104,6 +122,9 @@ class TrackerShell:
                 lines.append(f"GAME OVER: {self.name(state.winner_id)} played their last card and wins.")
         else:
             lines.append(f"Current turn: {self.name(state.current_player_id)}")
+            lines.append(f"Order of play from here: {self.order_text()}")
+            if state.passed:
+                lines.append("(Players who passed are skipped until someone wins the round.)")
         if state.table is None:
             if not state.is_finished:
                 lines.append(f"Table: empty, {self.says(state.current_player_id, 'lead')}")
@@ -253,8 +274,10 @@ class TrackerShell:
                 self.tracker = GameTracker.from_json(Path(rest.strip()).read_text(encoding="utf-8"))
                 self.write(f"Loaded {len(self.tracker.events)} actions from {rest.strip()}.")
                 self.write(self.status_text())
+            elif self._player_named(command) is not None and rest.strip():
+                self._act_for(self._player_named(command), rest.strip())  # e.g. "B 5H" or "C pass"
             else:
-                cards = parse_cards(text)  # bare cards mean "play these"
+                cards = parse_cards(text)  # bare cards mean "the player whose turn it is plays these"
                 self._act(lambda player: self.tracker.play(player, cards))
         except UnsupportedRuleError as error:
             self.write(f"Not recorded: {error}")
@@ -263,11 +286,39 @@ class TrackerShell:
             self.write(f"Error: {error}")
         return True
 
-    def _act(self, action: Callable[[int], GameState]) -> None:
+    def _player_named(self, word: str) -> int | None:
+        for player in self.tracker.setup.player_ids:
+            if self.name(player).lower() == word.lower():
+                return player
+        return None
+
+    def _act_for(self, player: int, remainder: str) -> None:
+        """An action with the player named, e.g. 'B 5H', 'B play 5H', 'C pass' or 'A observe 3S 5D'."""
+        verb, _, cards_text = remainder.partition(" ")
+        verb = verb.lower()
+        if verb == "pass" and not cards_text.strip():
+            self._act(lambda p: self.tracker.pass_turn(p), expected=player)
+        elif verb in ("play", "observe"):
+            cards = parse_cards(cards_text)
+            self._act(lambda p: self.tracker.play(p, cards, observe_only=verb == "observe"), expected=player)
+        else:
+            cards = parse_cards(remainder)
+            self._act(lambda p: self.tracker.play(p, cards), expected=player)
+
+    def _turn_of(self, player: int) -> str:
+        return "your turn" if player == self.tracker.setup.main_player_id else f"{self.name(player)}'s turn"
+
+    def _act(self, action: Callable[[int], GameState], expected: int | None = None) -> None:
         state = self.state
         if state.is_finished:
             raise TrackerError(f"the game is over: {self.name(state.winner_id)} has finished")
         player = state.current_player_id
+        if expected is not None and expected != player:
+            named = "yours" if expected == state.setup.main_player_id else f"{self.name(expected)}'s"
+            raise TrackerError(
+                f"it is {self._turn_of(player)}, not {named}. Order of play from here: {self.order_text()}. "
+                "If the table really went differently, undo back to where it went wrong."
+            )
         before_round = state.round_number
         action(player)
         event = self.tracker.events[-1]
@@ -299,6 +350,26 @@ def ask_yes_no(ask: Callable[[str], str], question: str, default: bool) -> bool:
             return False
 
 
+def choose_starter(
+    ask: Callable[[str], str],
+    write: Callable[[str], None],
+    player_names: Sequence[str],
+    three_spades: bool,
+    you_hold_three_spades: bool,
+) -> int:
+    """Who takes the first turn. Never guessed: worked out from the 3S rule or asked."""
+    if three_spades and you_hold_three_spades:
+        write("You hold 3S, so you start.")
+        return 0
+    question = "Who started? They hold 3S" if three_spades else "Who takes the first turn"
+    options = list(player_names[1:]) if three_spades else list(player_names)
+    while True:
+        answer = ask(f"{question} [{'/'.join(options)}]: ").strip().lower()
+        for player, name in enumerate(player_names):
+            if name.lower() == answer and name in options:
+                return player
+
+
 def setup_interactively(ask: Callable[[str], str], write: Callable[[str], None]) -> GameSetup:
     write("New game. Cards are written as rank + suit, e.g. 3S 4H 10D KC 2H (suits S C D H).")
     while True:
@@ -317,18 +388,7 @@ def setup_interactively(ask: Callable[[str], str], write: Callable[[str], None])
     three_spades = ask_yes_no(ask, "Use the 3S opening rule (whoever holds 3S starts)?", False)
     first_play_rule = False
     player_names = ("You", *names)
-    if three_spades and THREE_OF_SPADES in hand:
-        write("You hold 3S, so you start.")
-        starter = 0
-    else:
-        question = "Who started? They hold 3S" if three_spades else "Who starts"
-        options = list(names) if three_spades else ["You", *names]
-        while True:
-            answer = ask(f"{question} [{'/'.join(options)}]: ").strip()
-            matches = [i for i, name in enumerate(player_names) if name.lower() == answer.lower() and name in options]
-            if matches:
-                starter = matches[0]
-                break
+    starter = choose_starter(ask, write, player_names, three_spades, THREE_OF_SPADES in hand)
     if three_spades:
         first_play_rule = ask_yes_no(ask, "Must the first play include 3S?", False)
     rules = GameRules(three_of_spades_starts=three_spades, first_play_must_include_three_of_spades=first_play_rule)
@@ -354,17 +414,21 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def setup_from_arguments(args: argparse.Namespace) -> GameSetup:
+def setup_from_arguments(
+    args: argparse.Namespace, ask: Callable[[str], str], write: Callable[[str], None]
+) -> GameSetup:
     names = ("You", *(args.names or ["A", "B", "C"]))
     rules = GameRules(three_of_spades_starts=args.three_spades_rule, first_play_must_include_three_of_spades=args.first_play_3s)
-    starter = None
+    hand = parse_cards(args.hand)
     if args.start is not None:
         lowered = [name.lower() for name in names]
         if args.start.lower() not in lowered:
             raise TrackerError(f"--start must be one of {', '.join(names)}")
         starter = lowered.index(args.start.lower())
+    else:
+        starter = choose_starter(ask, write, names, args.three_spades_rule, THREE_OF_SPADES in hand)
     return GameSetup.create(
-        parse_cards(args.hand),
+        hand,
         turn_order=turn_order_from_seating((0, 1, 2, 3), not args.counterclockwise),
         starting_player_id=starter,
         rules=rules,
@@ -382,7 +446,7 @@ def main(
         if args.load:
             tracker = GameTracker.from_json(Path(args.load).read_text(encoding="utf-8"))
         elif args.hand:
-            tracker = GameTracker(setup_from_arguments(args))
+            tracker = GameTracker(setup_from_arguments(args, ask, write))
         else:
             tracker = GameTracker(setup_interactively(ask, write))
     except (TrackerError, ValueError, OSError) as error:
@@ -391,8 +455,9 @@ def main(
     except (EOFError, KeyboardInterrupt):
         return 1
     shell = TrackerShell(tracker, write)
+    write(shell.setup_summary())
     write(shell.status_text())
-    write("Type help for commands.")
+    write("Type each player's cards (or pass) when it is their turn; you may name them, e.g. 'B 5H'. Type help for more.")
     while True:
         state = shell.state
         if state.is_finished:
