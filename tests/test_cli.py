@@ -108,7 +108,7 @@ def test_triple_move(capsys):
     assert "Exact probability: 3/44" in out
 
 
-def test_moves_that_are_not_a_single_pair_or_triple_are_rejected(capsys):
+def test_cards_that_form_no_combination_are_rejected(capsys):
     code, _, err = run(capsys, "--unknown", "KS KH", "--opponents", "2", "0", "0", "--move", "4S 5S")
     assert code == 2
-    assert "single, a pair or a triple" in err
+    assert "must be a combination" in err

@@ -27,6 +27,7 @@ from core.cards import cards_to_str  # noqa: E402
 from games.tien_len.rules import SAME_RANK_KINDS, move_strength, same_rank_kind  # noqa: E402
 from probability.brute_force import brute_force_counter_counts  # noqa: E402
 from probability.counter_probability import calculate_counter_probability  # noqa: E402
+from probability.counters import analyse_rank, counter_profile  # noqa: E402
 
 DP_REPEATS = 15
 BRUTE_FORCE_LIMIT = 300_000  # allocations; beyond this a single brute-force run takes too long to time
@@ -91,9 +92,15 @@ def deal(scenario: Scenario) -> tuple[list[int], list[int], tuple[int, ...]]:
 
 
 def timed(function: Callable[[], T], repeats: int) -> tuple[T, float]:
-    """Run ``function`` ``repeats`` times; return its value and the median wall-clock time in seconds."""
+    """Run ``function`` ``repeats`` times; return its value and the median wall-clock time in seconds.
+
+    The engine caches rule probes and rank analyses; they are cleared before every run so that
+    each timing is a cold, first-time query, comparable with engines that had no cache.
+    """
     timings = []
     for _ in range(repeats):
+        counter_profile.cache_clear()
+        analyse_rank.cache_clear()
         start = time.perf_counter()
         value = function()
         timings.append(time.perf_counter() - start)

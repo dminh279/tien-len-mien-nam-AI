@@ -2,6 +2,7 @@
 
     python track.py                    set up a new game by answering a few questions
     python track.py --load game.json   continue a saved game
+    python track.py --rules rules.json use your own rule settings (suit order, chopping)
 
 You enter your 13 cards, the opponents' names in seating order, the direction of
 play and who starts. After that you only type what each player does; the tracker
@@ -12,9 +13,10 @@ Commands (type help during a game):
     7S 7H  or  play 7S 7H   the player whose turn it is plays these cards
     pass                     the player whose turn it is passes
     observe 7S 8S 9C 10D     record a play the tracker cannot validate (observation only)
-    analyse 9S 9H            odds that opponents can beat this move of yours (nothing is played)
+    analyse 9S 9H            odds that opponents can counter this move of yours (nothing is played)
     hands                    what is known about each opponent's hand
     odds                     who is likely to hold the cards you have not seen
+    rules                    this game's rules
     history, status, undo, reset, save FILE, load FILE, help, quit
 
 This is a standalone analysis tool: it does not connect to any game platform.
@@ -22,13 +24,15 @@ Output is plain ASCII so it works in any Windows console.
 """
 
 import argparse
+import json
 import sys
 from collections.abc import Callable, Sequence
+from dataclasses import asdict, replace
 from fractions import Fraction
 from pathlib import Path
 
-from core.cards import cards_to_str, parse_cards
-from games.tien_len.combinations import chops, ordinary_beats, recognise
+from core.cards import SUIT_LABELS, cards_to_str, parse_cards
+from games.tien_len.combinations import CHOPPING_DESCRIPTIONS, DEFAULT_CHOPPING, describe_category, recognise
 from games.tien_len.tracker import (
     THREE_OF_SPADES,
     GameRules,
@@ -38,18 +42,22 @@ from games.tien_len.tracker import (
     Pass,
     TrackerError,
     UnsupportedRuleError,
+    rules_from_dict,
+    rules_to_dict,
     turn_order_from_seating,
 )
-from probability.tracker_analysis import card_ownership, counter_report
+from probability.counters import counter_profile
+from probability.tracker_analysis import card_ownership, counter_report, playability
 
 HELP = """Commands:
   7S 7H  or  play 7S 7H   the player whose turn it is plays these cards
   pass                     the player whose turn it is passes
   B 7S 7H  /  C pass       the same, naming the player: refused if it is not their turn
   observe <cards>          record a play the tracker cannot validate (observation only)
-  analyse <cards>          odds that opponents can beat this single, pair or triple of yours
+  analyse <cards>          odds that opponents can counter this combination of yours, chops included
   hands                    what is known about each opponent's hand
   odds                     who is likely to hold the cards you have not seen
+  rules                    this game's rules (fixed for the whole game)
   history                  every action so far
   status                   whose turn it is, the order of play from here, the table and card counts
   undo                     take back the last action
@@ -200,35 +208,47 @@ class TrackerShell:
         return "\n".join(lines)
 
     def analyse_text(self, cards: list[int]) -> str:
+        """Odds that opponents can counter one of your combinations, per kind of counter and per opponent."""
         state = self.state
         report = counter_report(state, cards)
-        kind = report.kind
-        lines = [f"If you play {cards_to_str(report.proposed_move)} ({kind}) now:"]
-        combination = recognise(cards)
-        if state.is_finished:
-            lines.append("  (the game is over; this is hypothetical)")
-        elif state.current_player_id != state.setup.main_player_id:
-            lines.append("  (it is not your turn; this is hypothetical)")
-        elif state.table is not None and state.table.combination is not None and not (
-            ordinary_beats(combination, state.table.combination, state.setup.rules.comparison)
-            or chops(combination, state.table.combination, state.setup.rules.chopping)
-        ):
-            lines.append(f"  (this does not beat the table, {state.table.describe()}; hypothetical)")
+        status = playability(state, cards)
+        target = recognise(report.proposed_move)
+        lines = [f"If you play {cards_to_str(report.proposed_move)} ({target.name()}) now:"]
+        if status.status == "playable":
+            lines.append("  You can play this now.")
+        else:
+            lines.append(f"  ({status.message})")
+        if status.ends_game:
+            lines.append("  Playing it empties your hand and ends the game, so nobody gets to respond;")
+            lines.append("  the numbers below only say whether opponents hold a counter.")
+        lines.append("  Counter                              an opponent who may respond now holds one")
+        for chance in report.categories:
+            lines.append(f"    {describe_category(chance.category, target):<34} {percent(chance.probability):>9}")
+        lines.append(f"    {'Any applicable counter':<34} {percent(report.any_eligible_opponent):>9}  ({report.any_eligible_opponent})")
+        lines.append(f"    {'No applicable counter':<34} {percent(report.no_eligible_counter):>9}")
+        if len(report.categories) > 1:
+            lines.append("  (These kinds of counter overlap, so they do not add up to the combined value.)")
+        rules = state.setup.rules
+        possible = counter_profile(target, rules.comparison, DEFAULT_CHOPPING, None).categories
+        counted = {chance.category for chance in report.categories}
+        switched_off = [describe_category(c, target) for c in sorted(possible - counted)]
+        if switched_off:
+            lines.append(f"  Not counted, because this game's rules switch them off: {', '.join(switched_off)}.")
         width = max(len(name) for name in state.setup.player_names)
-        lines.append(f"  {'':<{width}}  holds a stronger {kind}   may respond now   can beat it now")
+        lines.append(f"  {'':<{width}}  holds a counter   may respond now   can counter now")
         for threat in report.per_opponent:
             respond = "yes" if threat.may_respond else "no (passed)"
             lines.append(
-                f"  {self.name(threat.player_id):<{width}}  {percent(threat.holds):>{17 + len(kind)}}"
+                f"  {self.name(threat.player_id):<{width}}  {percent(threat.holds):>15}"
                 f"   {respond:<15}   {percent(threat.holds_and_may_respond)}"
             )
-        lines.append(f"  At least one opponent holds one:            {percent(report.any_opponent)}  ({report.any_opponent})")
-        lines.append(
-            f"  At least one who may respond now holds one: {percent(report.any_eligible_opponent)}"
-            f"  ({report.any_eligible_opponent})"
-        )
-        lines.append("  These are chances that someone CAN beat it, not that they WILL; special chops are not counted.")
+        lines.append(f"  At least one opponent holds a counter (counting those who passed): {percent(report.any_opponent)}")
+        lines.append("  These are chances that someone CAN counter it, not that they WILL.")
         return "\n".join(lines)
+
+    def rules_text(self) -> str:
+        """This game's rules, which stay fixed for the whole game."""
+        return describe_rules(self.tracker.setup.rules)
 
     # ---- commands ------------------------------------------------------------------------
 
@@ -253,6 +273,8 @@ class TrackerShell:
                 self._act(lambda player: self.tracker.play(player, cards, observe_only=command == "observe"))
             elif command in ("analyse", "analyze"):
                 self.write(self.analyse_text(parse_cards(rest)))
+            elif command == "rules":
+                self.write(self.rules_text())
             elif command == "hands":
                 self.write(self.hands_text())
             elif command == "odds":
@@ -336,6 +358,55 @@ class TrackerShell:
         return f"{self.says(event.player_id, 'play')} {cards_to_str(event.cards)}{tag}."
 
 
+# ---- rules ---------------------------------------------------------------------------------
+
+
+def describe_rules(rules: GameRules) -> str:
+    """A game's rules in plain words, one line per setting."""
+    comparison = rules.comparison
+    yes_no = {True: "yes", False: "no"}
+    lines = [
+        f"Suit order (weakest first): {' < '.join(SUIT_LABELS[suit] for suit in comparison.suit_order)}",
+        f"A pair can beat a pair of the same rank with a stronger top suit: {yes_no[comparison.same_rank_pairs_compare_by_suit]}",
+        f"Whoever holds 3S starts: {yes_no[rules.three_of_spades_starts]}",
+        f"The first play must include 3S: {yes_no[rules.first_play_must_include_three_of_spades]}",
+        "Chopping:",
+    ]
+    chopping = asdict(rules.chopping)
+    for key, label in CHOPPING_DESCRIPTIONS.items():
+        setting = "on" if chopping[key] else "off"
+        if key != "enabled" and chopping[key] and not chopping["enabled"]:
+            setting = "on, but chopping as a whole is off"
+        lines.append(f"  {label}: {setting}")
+    lines.append("Chopping after passing or out of turn: not supported (strict turn order and pass lockout).")
+    lines.append("These rules are fixed for the whole game and saved with it.")
+    return "\n".join(lines)
+
+
+def load_rules(path: str) -> GameRules:
+    """Rule settings from a JSON file shaped like a saved game's "rules"; missing entries keep their defaults."""
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except json.JSONDecodeError as error:
+        raise TrackerError(f"{path} is not valid JSON ({error})") from None
+    if not isinstance(data, dict):
+        raise TrackerError(f"{path} must hold a JSON object")
+    chopping = data.get("chopping", {})
+    if not isinstance(chopping, dict):
+        raise TrackerError("rules.chopping must be a JSON object")
+    defaults = rules_to_dict(GameRules())
+    return rules_from_dict({**defaults, **data, "chopping": {**defaults["chopping"], **chopping}})
+
+
+def with_opening_rules(base: GameRules, three_spades: bool, first_play_3s: bool) -> GameRules:
+    """``base`` with the opening rules switched on where the command line or the questions ask for them."""
+    return replace(
+        base,
+        three_of_spades_starts=base.three_of_spades_starts or three_spades,
+        first_play_must_include_three_of_spades=base.first_play_must_include_three_of_spades or first_play_3s,
+    )
+
+
 # ---- setting up a game ---------------------------------------------------------------------
 
 
@@ -370,7 +441,10 @@ def choose_starter(
                 return player
 
 
-def setup_interactively(ask: Callable[[str], str], write: Callable[[str], None]) -> GameSetup:
+def setup_interactively(
+    ask: Callable[[str], str], write: Callable[[str], None], base_rules: GameRules | None = None
+) -> GameSetup:
+    base_rules = base_rules or GameRules()
     write("New game. Cards are written as rank + suit, e.g. 3S 4H 10D KC 2H (suits S C D H).")
     while True:
         try:
@@ -385,13 +459,13 @@ def setup_interactively(ask: Callable[[str], str], write: Callable[[str], None])
         write("Using A B C (three names are needed).")
         names = ["A", "B", "C"]
     clockwise = ask_yes_no(ask, f"Does play go clockwise, so {names[0]} plays after you?", True)
-    three_spades = ask_yes_no(ask, "Use the 3S opening rule (whoever holds 3S starts)?", False)
+    three_spades = ask_yes_no(ask, "Use the 3S opening rule (whoever holds 3S starts)?", base_rules.three_of_spades_starts)
     first_play_rule = False
     player_names = ("You", *names)
     starter = choose_starter(ask, write, player_names, three_spades, THREE_OF_SPADES in hand)
     if three_spades:
-        first_play_rule = ask_yes_no(ask, "Must the first play include 3S?", False)
-    rules = GameRules(three_of_spades_starts=three_spades, first_play_must_include_three_of_spades=first_play_rule)
+        first_play_rule = ask_yes_no(ask, "Must the first play include 3S?", base_rules.first_play_must_include_three_of_spades)
+    rules = replace(base_rules, three_of_spades_starts=three_spades, first_play_must_include_three_of_spades=first_play_rule)
     return GameSetup.create(
         hand,
         turn_order=turn_order_from_seating((0, 1, 2, 3), clockwise),
@@ -411,14 +485,18 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--start", metavar="NAME", help="who takes the first turn (You or an opponent's name)")
     parser.add_argument("--three-spades-rule", action="store_true", help="whoever holds 3S starts")
     parser.add_argument("--first-play-3s", action="store_true", help="the first play must include 3S")
+    parser.add_argument(
+        "--rules", metavar="FILE",
+        help="rule settings as JSON, shaped like a saved game's \"rules\": suit order, pair comparison, chopping",
+    )
     return parser
 
 
 def setup_from_arguments(
-    args: argparse.Namespace, ask: Callable[[str], str], write: Callable[[str], None]
+    args: argparse.Namespace, ask: Callable[[str], str], write: Callable[[str], None], base_rules: GameRules | None = None
 ) -> GameSetup:
     names = ("You", *(args.names or ["A", "B", "C"]))
-    rules = GameRules(three_of_spades_starts=args.three_spades_rule, first_play_must_include_three_of_spades=args.first_play_3s)
+    rules = with_opening_rules(base_rules or GameRules(), args.three_spades_rule, args.first_play_3s)
     hand = parse_cards(args.hand)
     if args.start is not None:
         lowered = [name.lower() for name in names]
@@ -426,7 +504,7 @@ def setup_from_arguments(
             raise TrackerError(f"--start must be one of {', '.join(names)}")
         starter = lowered.index(args.start.lower())
     else:
-        starter = choose_starter(ask, write, names, args.three_spades_rule, THREE_OF_SPADES in hand)
+        starter = choose_starter(ask, write, names, rules.starter_holds_three_of_spades, THREE_OF_SPADES in hand)
     return GameSetup.create(
         hand,
         turn_order=turn_order_from_seating((0, 1, 2, 3), not args.counterclockwise),
@@ -444,11 +522,14 @@ def main(
     args = build_parser().parse_args(sys.argv[1:] if argv is None else list(argv))
     try:
         if args.load:
+            # A saved game keeps its own rules: --rules is not applied to it.
             tracker = GameTracker.from_json(Path(args.load).read_text(encoding="utf-8"))
-        elif args.hand:
-            tracker = GameTracker(setup_from_arguments(args, ask, write))
         else:
-            tracker = GameTracker(setup_interactively(ask, write))
+            base_rules = load_rules(args.rules) if args.rules else GameRules()
+            if args.hand:
+                tracker = GameTracker(setup_from_arguments(args, ask, write, base_rules))
+            else:
+                tracker = GameTracker(setup_interactively(ask, write, base_rules))
     except (TrackerError, ValueError, OSError) as error:
         write(f"Error: {error}")
         return 2

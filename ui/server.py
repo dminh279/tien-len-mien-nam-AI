@@ -6,11 +6,12 @@ Run from the repository root:
     python -m ui --port 9000 --no-browser
 
 It listens on 127.0.0.1 only, so other computers cannot reach it. It serves the
-three files in ``ui/static`` and three JSON endpoints from ``ui/game_api.py``:
+three files in ``ui/static`` and four JSON endpoints from ``ui/game_api.py``:
 
-* ``POST /api/new-game``  start a game from the setup form
+* ``POST /api/settings``  default rules and the wording of each rule switch
+* ``POST /api/new-game``  start a game from the setup form and the rule settings
 * ``POST /api/game``      validate the page's game record, optionally applying one action
-* ``POST /api/report``    per-opponent odds for one of your moves
+* ``POST /api/report``    odds for one of your moves: per category and per opponent
 
 The server keeps no game state: the page sends its game record with every request.
 """
@@ -23,7 +24,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from ui.game_api import game_update, move_report, new_game
+from ui.game_api import game_update, move_report, new_game, settings_info
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 STATIC_FILES = {
@@ -32,7 +33,12 @@ STATIC_FILES = {
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
 }
-API_ROUTES = {"/api/new-game": new_game, "/api/game": game_update, "/api/report": move_report}
+API_ROUTES = {
+    "/api/settings": settings_info,
+    "/api/new-game": new_game,
+    "/api/game": game_update,
+    "/api/report": move_report,
+}
 MAX_REQUEST_BYTES = 256 * 1024
 DEFAULT_PORT = 8765
 

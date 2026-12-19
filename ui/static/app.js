@@ -8,11 +8,10 @@ const RANK_NAMES = ["3", "4", "5", "6", "7", "8", "9", "10", "Jack", "Queen", "K
 const SUIT_LETTERS = ["S", "C", "D", "H"];
 const SUIT_SYMBOLS = ["♠", "♣", "♦", "♥"];
 const SUIT_NAMES = ["spades", "clubs", "diamonds", "hearts"];
-const KIND_BY_SIZE = { 1: "single", 2: "pair", 3: "triple" };
 const GAME_KEY = "tien-len-tracker/game-v1";
 const DRAFT_KEY = "tien-len-tracker/setup-v1";
+const SETTINGS_KEY = "tien-len-tracker/settings-v1";
 const THREE_OF_SPADES = 0;
-const ALL_CARDS = Array.from({ length: 52 }, (_, id) => id);
 
 const rankOf = (id) => Math.floor(id / 4);
 const suitOf = (id) => id % 4;
@@ -21,16 +20,17 @@ const cardText = (id) => RANKS[rankOf(id)] + SUIT_LETTERS[suitOf(id)];
 const cardId = (text) => RANKS.indexOf(text.slice(0, -1)) * 4 + SUIT_LETTERS.indexOf(text.slice(-1));
 const sorted = (ids) => [...ids].sort((a, b) => a - b);
 
-function sameRankKind(ids) {
-  if (ids.length < 1 || ids.length > 3) return null;
-  return ids.every((id) => rankOf(id) === rankOf(ids[0])) ? KIND_BY_SIZE[ids.length] : null;
-}
-
 // ---------------------------------------------------------------- state
 
 let game = readStorage(GAME_KEY); // the canonical record: { format, setup, events }
 let view = null; // what the server derived from `game`
 let draft = Object.assign(defaultDraft(), readStorage(DRAFT_KEY) || {});
+// Application settings live in this browser: rules for new games, theme, display. Each game keeps
+// its own rules in its record, so changing settings never changes a game already being played.
+let settings = Object.assign({ rules: null, theme: "light", showFractions: true }, readStorage(SETTINGS_KEY) || {});
+let ruleDefaults = null; // from the server: Python's GameRules defaults
+let choppingLabels = []; // [{key, label}] from the server
+let settingsDraft = null; // working copy while the Settings dialog is open
 let handPick = new Set(); // your cards picked, to analyse or play
 let seenPick = new Set(); // unseen cards picked as an opponent's play
 let busy = false;
@@ -55,6 +55,21 @@ function readStorage(key) {
 
 function saveDraft() {
   localStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
+}
+
+function saveSettings() {
+  localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+}
+
+// The rules a new game would use: the saved settings, or the defaults if none were saved.
+function newGameRules() {
+  const rules = settings.rules || ruleDefaults;
+  return rules && { suit_order: rules.suit_order, same_rank_pairs_compare_by_suit: rules.same_rank_pairs_compare_by_suit, chopping: rules.chopping };
+}
+
+function applyTheme() {
+  const dark = settings.theme === "dark" || (settings.theme === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+  document.documentElement.dataset.theme = dark ? "dark" : "light";
 }
 
 async function post(path, body) {
@@ -118,6 +133,7 @@ async function startGame() {
     three_spades_rule: draft.threeSpades,
     first_play_3s: draft.threeSpades && draft.firstPlay3s,
     starter,
+    rules: newGameRules(),
   });
   busy = false;
   if (result.ok) adopt(result);
@@ -225,9 +241,11 @@ function newGameClicked() {
   render();
 }
 
+// Odds for the picked cards, whatever combination they form; the server recognises it with the
+// tracker's own rules and says so if the cards form none.
 async function refreshReport() {
   const ids = sorted(handPick);
-  const key = sameRankKind(ids) ? ids.map(cardText).join(" ") : null;
+  const key = ids.length ? ids.map(cardText).join(" ") : null;
   if (!key || !game || !view || view.winner !== null) {
     report = null;
     renderSelection();
@@ -357,7 +375,8 @@ function renderSetup() {
     preview += " Choose who starts.";
   }
   document.getElementById("order-preview").innerHTML = preview;
-  document.getElementById("start-game").disabled = busy || count !== 13 || starter === null;
+  document.getElementById("setup-rules").textContent = `Rules for this game: ${rulesSummary(newGameRules())}`;
+  document.getElementById("start-game").disabled = busy || count !== 13 || starter === null || !ruleDefaults;
   document.getElementById("setup-error").textContent = setupError;
 }
 
@@ -393,6 +412,7 @@ function renderPlay() {
   renderKnowledge();
   renderHistory();
 
+  document.getElementById("game-rules").textContent = `This game's rules (fixed for the whole game): ${rulesSummary(view.rules)}`;
   document.getElementById("undo").disabled = busy || !game.events.length;
   const newGame = document.getElementById("new-game");
   newGame.textContent = newGameArmed ? "Click again to discard this game" : "New game";
@@ -517,27 +537,37 @@ function renderSelection() {
   }
   const ids = sorted(handPick);
   if (!ids.length) {
-    box.innerHTML = `<p class="muted">Pick cards from your hand to see which opponents could beat them.</p>`;
+    box.innerHTML = `<p class="muted">Pick cards from your hand, or a move below, to see which opponents could counter them.</p>`;
     return;
   }
-  const kind = sameRankKind(ids);
-  if (!kind) {
-    box.innerHTML =
-      `<p class="chosen">${ids.map(cardHtml).join(" ")}</p><p class="muted">Odds are only calculated for singles, pairs and triples. ` +
-      `Straights and other combinations can still be played and recorded on your turn.</p>`;
-    return;
-  }
-  const heading = `<p class="chosen">${ids.map(cardHtml).join(" ")} <span class="kind">${kind}</span></p>`;
+  const picked = `<p class="chosen">${ids.map(cardHtml).join(" ")}</p>`;
   if (!report || report.key !== ids.map(cardText).join(" ") || report.loading) {
-    box.innerHTML = `${heading}<p class="muted">Calculating…</p>`;
+    box.innerHTML = `${picked}<p class="muted">Calculating…</p>`;
     return;
   }
   if (report.error) {
-    box.innerHTML = `${heading}<p class="message error">${escapeHtml(report.error)}</p>`;
+    box.innerHTML = `${picked}<p class="muted">${escapeHtml(report.error)}</p>`;
     return;
   }
   const data = report.data;
-  const rows = data.opponents
+  const status = data.playability;
+  let statusLine;
+  if (status.status === "playable") statusLine = `<p class="status-ok">You can play this now.</p>`;
+  else statusLine = `<p class="note">${escapeHtml(status.message)}</p>`;
+  const ending = status.ends_game
+    ? `<p class="warning">Playing these cards empties your hand and ends the game, so nobody gets to respond. ` +
+      `The numbers below only say whether opponents hold a counter, not a chance of losing.</p>`
+    : "";
+  const categoryRows = data.categories
+    .map((c) => `<tr><td>${escapeHtml(c.label)}</td><td class="num">${withExact(c.now)}</td></tr>`)
+    .join("");
+  const overlap = data.categories.length > 1
+    ? `<p class="muted small">These kinds of counter overlap, so they do not add up to the combined value, which is computed directly.</p>`
+    : "";
+  const switchedOff = data.switched_off.length
+    ? `<p class="muted small">Not counted, because this game's rules switch them off: ${data.switched_off.map(escapeHtml).join(", ")}.</p>`
+    : "";
+  const opponentRows = data.opponents
     .map(
       (o) =>
         `<tr><td>${escapeHtml(o.name)}</td><td class="num">${chance(o.holds)}</td><td>${o.may_respond ? "yes" : "no (passed)"}</td>` +
@@ -545,13 +575,25 @@ function renderSelection() {
     )
     .join("");
   box.innerHTML =
-    `${heading}${data.note ? `<p class="note">${escapeHtml(data.note)}</p>` : ""}` +
-    `<table class="report"><thead><tr><th>Opponent</th><th class="num">holds a stronger ${kind}</th><th>may respond now</th><th class="num">can beat it now</th></tr></thead>` +
-    `<tbody>${rows}</tbody></table>` +
-    `<p>At least one opponent who may respond now can beat it: <strong>${chance(data.any_now)}</strong> <span class="exact">${escapeHtml(data.any_now.exact)}</span></p>` +
-    `<p class="muted">At least one opponent holds a stronger ${kind} (counting those who passed): ${chance(data.any)}</p>` +
-    (data.twos_warning ? `<p class="warning">${escapeHtml(data.twos_warning)}</p>` : "");
+    `<p class="chosen">${ids.map(cardHtml).join(" ")} <span class="kind">${escapeHtml(data.name)}</span></p>` +
+    statusLine + ending +
+    `<table class="report categories"><thead><tr><th>Counter</th><th class="num">an opponent who may respond now holds one</th></tr></thead>` +
+    `<tbody>${categoryRows}` +
+    `<tr class="total"><td>Any applicable counter</td><td class="num"><strong>${withExact(data.any_now)}</strong></td></tr>` +
+    `<tr><td>No applicable counter</td><td class="num">${withExact(data.none_now)}</td></tr></tbody></table>` +
+    overlap + switchedOff +
+    `<table class="report"><thead><tr><th>Opponent</th><th class="num">holds a counter</th><th>may respond now</th><th class="num">can counter now</th></tr></thead>` +
+    `<tbody>${opponentRows}</tbody></table>` +
+    `<p class="muted">At least one opponent holds a counter, counting those who passed: ${withExact(data.any)}</p>`;
 }
+
+function withExact(value) {
+  return settings.showFractions && value.exact !== "0" && value.exact !== "1"
+    ? `${chance(value)} <span class="exact">${escapeHtml(value.exact)}</span>`
+    : chance(value);
+}
+
+const KIND_TITLES = { single: "Singles", pair: "Pairs", triple: "Triples", four_of_a_kind: "Four of a kind" };
 
 function renderMoves() {
   const container = document.getElementById("moves");
@@ -561,17 +603,19 @@ function renderMoves() {
     hint.textContent = "";
     return;
   }
-  // On your turn, moves that cannot go on the table are greyed out (still clickable for the odds).
+  // On your turn, moves that cannot be played now (they do not beat the table, or break the
+  // opening rule) are greyed out. They stay clickable for the odds.
   const myTurn = view.current === view.main;
-  const blocked = (move) => myTurn && !move.beats_table;
-  hint.textContent = myTurn
-    ? view.table ? "Greyed-out moves do not beat the table." : "You lead, so any of them can be played."
-    : `It is ${playerName(view.current)}'s turn, so these are what-ifs for now.`;
-  const groups = { single: [], pair: [], triple: [] };
+  const blocked = (move) => myTurn && !move.playable_now;
+  const anyBlocked = view.moves.some(blocked);
+  if (!myTurn) hint.textContent = `It is ${playerName(view.current)}'s turn, so these are what-ifs for now.`;
+  else if (view.table) hint.textContent = "Greyed-out moves do not beat the table.";
+  else hint.textContent = anyBlocked ? "Greyed-out moves break the opening rule: the first play must include 3♠." : "You lead, so any of them can be played.";
+  const groups = { single: [], pair: [], triple: [], four_of_a_kind: [] };
   for (const move of view.moves) groups[move.kind].push(move);
   const active = sorted(handPick).map(cardText).join(" ");
   const classes = (base, move) => [base, move.cards.join(" ") === active ? "active" : "", blocked(move) ? "blocked" : ""].filter(Boolean).join(" ");
-  const label = (move) => `${move.cards.join(" ")}: ${chance(move)}${blocked(move) ? ", does not beat the table" : ""}`;
+  const label = (move) => `${move.cards.join(" ")}: ${chance(move)}${blocked(move) ? ", cannot be played now" : ""}`;
   let html = "";
   if (groups.single.length) {
     html +=
@@ -585,7 +629,8 @@ function renderMoves() {
         .join("") +
       `</div>`;
   }
-  for (const [kind, title] of [["pair", "Pairs"], ["triple", "Triples"]]) {
+  for (const kind of ["pair", "triple", "four_of_a_kind"]) {
+    const title = KIND_TITLES[kind];
     if (!groups[kind].length) continue;
     html +=
       `<h4>${title}</h4><table class="moves-table"><tbody>` +
@@ -598,7 +643,41 @@ function renderMoves() {
         .join("") +
       `</tbody></table>`;
   }
+  if (view.sequences.length) {
+    // Sequence odds need the larger streak calculation, so they are worked out when you pick one.
+    html +=
+      `<h4>Straights and consecutive pairs</h4><p class="hint">Pick one to work out its odds.</p><div class="chips">` +
+      view.sequences
+        .map((sequence) => {
+          const key = sequence.cards.join(" ");
+          return `<button type="button" class="chip sequence${key === active ? " active" : ""}" data-cards="${key}" ` +
+            `aria-label="${escapeHtml(sequence.description)}">${cardsHtml(sequence.cards)}</button>`;
+        })
+        .join("") +
+      `</div>`;
+  }
   container.innerHTML = html;
+}
+
+function suitOrderText(order) {
+  return order.map((suit) => SUIT_SYMBOLS[suit]).join(" < ");
+}
+
+// One line describing a rule set, compared with the defaults.
+function rulesSummary(rules) {
+  if (!rules || !ruleDefaults) return "";
+  const parts = [];
+  if (rules.suit_order.join() !== ruleDefaults.suit_order.join()) parts.push(`suit order ${suitOrderText(rules.suit_order)}`);
+  if (rules.same_rank_pairs_compare_by_suit !== ruleDefaults.same_rank_pairs_compare_by_suit) {
+    parts.push(rules.same_rank_pairs_compare_by_suit ? "pairs of one rank compare by suit" : "pairs of one rank never beat each other");
+  }
+  const chopping = rules.chopping;
+  if (!chopping.enabled) parts.push("no chopping");
+  else {
+    const off = choppingLabels.filter((item) => item.key !== "enabled" && !chopping[item.key]);
+    if (off.length) parts.push(`chopping on except: ${off.map((item) => item.label.toLowerCase()).join("; ")}`);
+  }
+  return parts.length ? `Custom rules: ${parts.join(", ")}.` : "Standard rules: suits ♠ < ♣ < ♦ < ♥, every chopping relation on.";
 }
 
 function renderKnowledge() {
@@ -746,9 +825,109 @@ document.getElementById("undo").addEventListener("click", undo);
 document.getElementById("save").addEventListener("click", saveToFile);
 document.getElementById("new-game").addEventListener("click", newGameClicked);
 
+// ---------------------------------------------------------------- settings dialog
+
+const dialog = document.getElementById("settings");
+
+function openSettings() {
+  if (!ruleDefaults) return;
+  const rules = settings.rules || ruleDefaults;
+  settingsDraft = { rules: JSON.parse(JSON.stringify(rules)), theme: settings.theme, showFractions: settings.showFractions };
+  document.getElementById("settings-error").textContent = "";
+  renderSettings();
+  dialog.showModal();
+}
+
+function renderSettings() {
+  const rules = settingsDraft.rules;
+  const note = document.getElementById("settings-game");
+  note.innerHTML = view
+    ? `<p><strong>The game in progress</strong> keeps its own rules: ${escapeHtml(rulesSummary(view.rules))} ` +
+      `A game's rules are fixed once it starts, so saved games always replay as they were played. ` +
+      `The rule choices below apply to your next new game.</p>`
+    : "";
+  document.getElementById("suit-order").innerHTML = rules.suit_order
+    .map((suit, index) =>
+      `<li><span class="suit-symbol${suit >= 2 ? " red" : ""}">${SUIT_SYMBOLS[suit]}</span> ${SUIT_NAMES[suit]}` +
+      `<span class="spacer"></span>` +
+      `<button type="button" class="secondary small" data-move="-1" data-index="${index}" ${index === 0 ? "disabled" : ""} aria-label="Move ${SUIT_NAMES[suit]} weaker">▲</button>` +
+      `<button type="button" class="secondary small" data-move="1" data-index="${index}" ${index === 3 ? "disabled" : ""} aria-label="Move ${SUIT_NAMES[suit]} stronger">▼</button></li>`)
+    .join("");
+  document.getElementById("pairs-by-suit").checked = rules.same_rank_pairs_compare_by_suit;
+  const chopping = rules.chopping;
+  document.getElementById("chopping-options").innerHTML = choppingLabels
+    .map(({ key, label }) => {
+      const master = key === "enabled";
+      const disabled = !master && !chopping.enabled ? " disabled" : "";
+      return `<label class="check${master ? " master" : " relation"}"><input type="checkbox" data-chop="${key}"` +
+        `${chopping[key] ? " checked" : ""}${disabled}> ${escapeHtml(label)}</label>`;
+    })
+    .join("");
+  for (const radio of document.querySelectorAll('input[name="theme"]')) radio.checked = radio.value === settingsDraft.theme;
+  document.getElementById("show-fractions").checked = settingsDraft.showFractions;
+}
+
+document.querySelectorAll("#open-settings, [data-open-settings]").forEach((button) => button.addEventListener("click", openSettings));
+
+document.getElementById("suit-order").addEventListener("click", (event) => {
+  const button = event.target.closest("button[data-move]");
+  if (!button) return;
+  const order = settingsDraft.rules.suit_order;
+  const index = Number(button.dataset.index);
+  const other = index + Number(button.dataset.move);
+  [order[index], order[other]] = [order[other], order[index]];
+  renderSettings();
+  document.querySelector(`#suit-order button[data-index="${other}"][data-move="${button.dataset.move}"]`)?.focus();
+});
+
+document.getElementById("pairs-by-suit").addEventListener("change", (event) => {
+  settingsDraft.rules.same_rank_pairs_compare_by_suit = event.target.checked;
+});
+
+document.getElementById("chopping-options").addEventListener("change", (event) => {
+  const key = event.target.dataset.chop;
+  if (!key) return;
+  settingsDraft.rules.chopping[key] = event.target.checked;
+  if (key === "enabled") renderSettings();
+});
+
+document.querySelectorAll('input[name="theme"]').forEach((radio) =>
+  radio.addEventListener("change", () => { settingsDraft.theme = radio.value; }));
+document.getElementById("show-fractions").addEventListener("change", (event) => {
+  settingsDraft.showFractions = event.target.checked;
+});
+
+document.getElementById("settings-reset").addEventListener("click", () => {
+  settingsDraft = { rules: JSON.parse(JSON.stringify(ruleDefaults)), theme: "light", showFractions: true };
+  renderSettings();
+});
+document.getElementById("settings-cancel").addEventListener("click", () => dialog.close());
+document.getElementById("settings-save").addEventListener("click", () => {
+  settings = settingsDraft;
+  saveSettings();
+  applyTheme();
+  dialog.close();
+  render();
+  renderSelection();
+});
+
+window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme);
+
 // ---------------------------------------------------------------- start
 
 (async function start() {
+  applyTheme();
+  const info = await post("/api/settings", {});
+  if (info.ok) {
+    ruleDefaults = info.defaults;
+    choppingLabels = info.chopping;
+    if (settings.rules) {
+      // Saved settings from an older version may lack newer fields: fill them from the defaults.
+      settings.rules = { ...ruleDefaults, ...settings.rules, chopping: { ...ruleDefaults.chopping, ...settings.rules.chopping } };
+    }
+  } else {
+    setupError = info.error;
+  }
   if (game) {
     const result = await post("/api/game", { game });
     if (result.ok) adopt(result);

@@ -5,7 +5,7 @@ shedding card game. The internal project name is *Tiến Lên Miền Nam Cheater
 computer-science portfolio project in combinatorics, probability and algorithms, and every number
 it reports can be checked by hand or by brute force.
 
-It does three things:
+It does four things:
 
 * **Stage 1A, exact counter probability.** Given what you know, it computes the exact probability
   that at least one opponent holds a stronger single, pair or triple than the one you propose to
@@ -17,19 +17,32 @@ It does three things:
 * **Stage 1C, hand reconstruction.** It builds up each opponent's original hand as they reveal
   cards and keeps the hard facts about who must hold what. It then answers per-opponent questions
   with the same exact algorithm.
+* **Stage 1D, every counter.**
+  * The exact engine now covers four of a kind, straights and consecutive pairs.
+  * It also counts the special chopping combinations, under configurable rules.
+  * It reports the overlapping kinds of counter separately and their union exactly.
+  * A Settings screen chooses the rules for new games, and every game keeps its own.
 
 ```text
 > python track.py --hand "3C 4S 5C 6D 7H 8S 9C 9D 10D JH QS KC 2H" --names A B C --start B --three-spades-rule
 ...
-C's turn > analyse 9C 9D
-If you play 9C 9D (pair) now:
-  (it is not your turn; this is hypothetical)
-       holds a stronger pair   may respond now   can beat it now
-  A                   94.52%   yes               94.52%
-  B                   90.68%   no (passed)       0%
-  C                   90.68%   yes               90.68%
-  At least one opponent holds one:            100%  (1)
-  At least one who may respond now holds one: 99.85%  (3174180655/3179047396)
+C's turn > analyse 2H
+If you play 2H (single) now:
+  (It is C's turn, so this is hypothetical.)
+  Counter                              an opponent who may respond now holds one
+    Higher single                             0%
+    Four of a kind (chop)                  1.78%
+    Three consecutive pairs (chop)         7.13%
+    Four consecutive pairs (chop)          0.56%
+    Any applicable counter                 8.80%  (8508905035091/96706621786320)
+    No applicable counter                 91.20%
+  (These kinds of counter overlap, so they do not add up to the combined value.)
+       holds a counter   may respond now   can counter now
+  A              5.66%   yes               5.66%
+  B              3.55%   no (passed)       0%
+  C              3.30%   yes               3.30%
+  At least one opponent holds a counter (counting those who passed): 12.05%
+  These are chances that someone CAN counter it, not that they WILL.
 ```
 
 > This is a standalone analysis tool. It does not connect to, read from or play on any game
@@ -49,13 +62,15 @@ If you play 9C 9D (pair) now:
 9. [Counting allocations](#9-counting-allocations)
 10. [The dynamic programme](#10-the-dynamic-programme)
 11. [Opponent-specific questions](#11-opponent-specific-questions)
-12. [Verification](#12-verification)
-13. [Benchmark results](#13-benchmark-results)
-14. [Review of the specifications](#14-review-of-the-specifications)
-15. [Design decisions](#15-design-decisions)
-16. [Known limitations](#16-known-limitations)
-17. [Roadmap](#17-roadmap)
-18. [Project layout](#18-project-layout)
+12. [Every counter: four of a kind, sequences and chops (Stage 1D)](#12-every-counter-four-of-a-kind-sequences-and-chops-stage-1d)
+13. [Rule settings (Stage 1D.5)](#13-rule-settings-stage-1d5)
+14. [Verification](#14-verification)
+15. [Benchmark results](#15-benchmark-results)
+16. [Review of the specifications](#16-review-of-the-specifications)
+17. [Design decisions](#17-design-decisions)
+18. [Known limitations](#18-known-limitations)
+19. [Roadmap](#19-roadmap)
+20. [Project layout](#20-project-layout)
 
 ## 1. Long-term objective
 
@@ -99,7 +114,7 @@ alone:
 
 | Quantity | Meaning | Status |
 |---|---|---|
-| **P(can beat)** | An opponent *holds* a legal counter and is eligible to use it | Done for ordinary singles, pairs and triples |
+| **P(can beat)** | An opponent *holds* a legal counter and is eligible to use it | Done for every combination, chops included (Stage 1D) |
 | P(will beat) | An opponent actually *chooses* to counter | Future work: needs a behavioural model |
 | P(win) | You eventually win after making the move | Future work: needs simulation or search |
 
@@ -114,6 +129,12 @@ The owner's new ideas for this stage were:
 
 Sections 6, 7 and 11 implement these ideas.
 
+### 2.4 Configurable rules
+
+Platforms and groups differ in their chopping rules, opening rules and turn restrictions, so the
+owner asked for a Settings screen instead of rules fixed in the source code. Section 13 describes
+it. Appearance preferences such as dark mode belong there too, but they come after the rules.
+
 ## 3. Development stages and current scope
 
 | Stage | Content | Status |
@@ -122,7 +143,11 @@ Sections 6, 7 and 11 implement these ideas.
 | 1A+ | The same exact engine for singles and triples | done (added before 1B) |
 | **1B** | Stateful game tracker: players, seating, direction, starting player, turns, rounds, passes, counts, history, end of game, undo, reset, replay, save and load | **done** |
 | **1C** | Opponent hand reconstruction, hard ownership facts, constrained exact probabilities, eligibility and target masks, per-opponent and per-card probabilities | **done** |
-| 1D | Probability for straights, four of a kind and consecutive pairs, and chopping counters | next |
+| **1D.1** | Exact probability for four of a kind | **done** |
+| **1D.2** | Exact probability for straights (streak DP) | **done** |
+| **1D.3** | Exact probability for consecutive pairs (streak DP) | **done** |
+| **1D.4** | Unified counter probability with chopping combinations, per-category breakdown | **done** |
+| **1D.5** | Configurable rule settings, Settings screen, rule persistence | **done** |
 | 2 | Strategic hand analysis and move evaluation | not started |
 | 3 | Opponent behavioural modelling, predictive simulation, experimental optimisation | not started |
 
@@ -138,9 +163,11 @@ Windows 11, and has no runtime dependencies; pytest is needed only for the tests
 python -m venv .venv
 .venv\Scripts\Activate.ps1                  # macOS/Linux: source .venv/bin/activate
 python -m pip install pytest
-python -m pytest                            # 467 tests, about 20 seconds
+python -m pytest                            # 821 tests, about 30 seconds
 python benchmarks/benchmark_pair_probability.py
 python benchmarks/benchmark_tracker.py
+python benchmarks/benchmark_stage1d.py      # every counter category, early to late game
+python benchmarks/mutation_check.py         # plants known bugs and counts the tests that catch them
 ```
 
 ### Tracking a game (Stage 1B and 1C)
@@ -171,18 +198,20 @@ wins the round.
 | `pass` | the player whose turn it is passes |
 | `B 7S 7H`, `C pass` | the same, naming the player; refused with the order of play if it is not their turn |
 | `observe <cards>` | record a play the tracker cannot validate, marked observation-only |
-| `analyse <cards>` | per-opponent and combined odds for one of your singles, pairs or triples; nothing is played |
+| `analyse <cards>` | odds that opponents can counter one of your combinations (any kind), per kind of counter and per opponent; nothing is played |
 | `hands` | what is known about each opponent's hand |
 | `odds` | the probability that each opponent holds each unseen card |
+| `rules` | this game's rules, which stay fixed for the whole game |
 | `history` | every action, with its round and the cards left afterwards |
 | `status`, `undo`, `reset`, `save FILE`, `load FILE`, `help`, `quit` | as named |
 
 You can skip the questions with flags. Without `--start` you are still asked who takes the first
-turn, unless the 3♠ rule decides it:
+turn, unless an opening rule decides it:
 
 ```powershell
 python track.py --hand "3C 4S 5C 6D 7H 8S 9C 9D 10D JH QS KC 2H" --names A B C --start B --three-spades-rule
 python track.py --load game.json
+python track.py --rules my-rules.json        # suit order and chopping rules from a file (section 13)
 ```
 
 Here is part of an actual session. B started, so under the 3♠ rule B was dealt 3♠. C won round 1,
@@ -245,13 +274,24 @@ else.
      and nothing is recorded.
    * A play the tracker cannot validate can still be recorded as observation-only after a
      second click.
-4. **Odds.**
-   * Picking a single, pair or triple from your hand shows the same per-opponent table as
-     `analyse`: holds a stronger one, may respond now, can beat it now, and the combined values.
-   * The list of every move in your hand greys out, on your turn, the moves that do not beat
-     the table.
+4. **Odds.** Picking any combination from your hand shows what `analyse` shows:
+   * whether you can play it now, or why not: not your turn, it does not beat the table, it
+     breaks the opening rule, or it would empty your hand and end the game;
+   * each kind of counter (a stronger one of the same kind, four of a kind, three or four
+     consecutive pairs), labelled as overlapping, then the combined chance of any counter and
+     of none;
+   * which chops this game's rules switch off;
+   * per opponent: holds a counter, may respond now, can counter now.
+
+   Other panels:
+   * The list of every single, pair, triple and four of a kind in your hand has odds and greys
+     out the moves you cannot play now.
+   * Straights and consecutive pairs in your hand are listed too. Their odds need the larger
+     streak calculation, so they are worked out when you pick one.
    * Side panels show what is known about each opponent's hand and the history.
-5. **Undo, Save, Load, New game.**
+5. **Settings** (top right): the rules for new games, theme (light, dark or match the system)
+   and whether exact fractions are shown. Section 13 explains the rules part.
+6. **Undo, Save, Load, New game.**
    * **Undo** takes back the last action.
    * **Save** downloads the game as JSON in the same format as `track.py`'s `save`, so a game
      can move between the page and the terminal in either direction.
@@ -266,7 +306,10 @@ server restart loses nothing. The server keeps no state: it replays the record w
 
 * **One-off questions:** `python main.py --unknown "KS KH AS AH" --opponents 2 2 0 --move "4S 4H"`
   prints 1/3. `--hand/--played` derives the unknown cards from a snapshot, and `python main.py`
-  asks for each input.
+  asks for each input. `--move` accepts any combination. `--chopping` also counts the standard
+  chopping combinations, so fixture E of section 14.2 is
+  `python main.py --unknown "7S 7C 7D 7H 8S 8H 9S 9H 3C JD" --opponents 8 2 0 --move 2H --chopping`
+  (29/45).
 
 ### Python API
 
@@ -290,6 +333,21 @@ game.pass_turn(0)
 report = counter_report(game.state, parse_cards("9C 9D"))   # hypothetical: the game is unchanged
 game.undo()
 text = game.to_json()                   # GameTracker.from_json(text) rebuilds the same game
+```
+
+The engine can also be called directly, with any combination and chopping rules:
+
+```python
+from core.cards import parse_cards
+from games.tien_len.combinations import DEFAULT_CHOPPING
+from probability.counter_probability import calculate_counter_breakdown_from_unknown
+
+breakdown = calculate_counter_breakdown_from_unknown(
+    parse_cards("7S 7C 7D 7H 8S 8H 9S 9H 3C JD"), (8, 2, 0), parse_cards("2H"), chopping=DEFAULT_CHOPPING
+)
+breakdown.any.probability                                   # Fraction(29, 45): the union
+{c: r.probability for c, r in breakdown.by_category.items()}
+# {'ordinary': 0, 'chop_four_of_a_kind': 1/3, 'chop_three_pairs': 1/3, 'chop_four_pairs': 0}: overlapping
 ```
 
 ## 5. Cards, combinations and rules
@@ -319,8 +377,7 @@ whether same-rank pairs compare by suit).
 2s never take part in a straight or in consecutive pairs.
 
 **Ordinary play:** a combination beats one of the same kind and the same number of cards whose
-highest card is weaker, comparing rank first and then suit. Singles, pairs and triples reuse
-exactly the comparison the probability engine uses.
+highest card is weaker, comparing rank first and then suit (in the configured suit order).
 
 **Chopping (chặt)** relations are switches in `ChoppingRules`, all on by default:
 
@@ -330,6 +387,19 @@ exactly the comparison the probability engine uses.
 
 A bigger chop of the same kind beats a smaller one as ordinary play.
 
+**One rule function for everyone.** `counter_category(challenger, target, rules, chopping)`
+answers whether a combination may be played on another, and as which kind of counter:
+
+* `ordinary`;
+* `chop_four_of_a_kind`;
+* `chop_three_pairs`;
+* `chop_four_pairs`;
+* `None` (not a counter).
+
+It is `ordinary_beats` and `chops` combined, the same functions the tracker uses to check plays.
+The probability engine (section 12), the brute-force reference and the Monte Carlo estimator all
+call it.
+
 ### 5.3 Supported and unsupported rules
 
 | Rule | Status |
@@ -337,13 +407,14 @@ A bigger chop of the same kind beats a smaller one as ordinary play.
 | Turn order around the table, clockwise or counterclockwise | supported |
 | Any starting player | supported |
 | 3♠ holder starts (configurable) | supported; makes 3♠ a hard fact about the starter |
-| First play must contain 3♠ (configurable, separate) | supported |
+| First play must contain 3♠ (configurable, separate) | supported; it too means the starter holds 3♠, so contradictory setups are rejected and 3♠ becomes a hard fact |
+| Suit order, and whether same-rank pairs compare by suit (configurable) | supported in legality and probabilities alike |
 | Pass lockout: no re-entry in the same round | supported |
 | Leader cannot pass on an empty table | supported |
 | Round won when all others pass; winner leads next | supported |
 | Ordinary comparisons for all six combination kinds | supported |
-| Chopping relations above, played in turn | supported, each switchable |
-| Chopping out of turn, or after passing | **not supported**: rejected with an explicit error |
+| Chopping relations above, played in turn | supported, each switchable, in legality and probabilities alike |
+| Chopping out of turn, or after passing | **not supported**: rejected with an explicit error; shown disabled in Settings |
 | Instant wins (tới trắng), penalties, places 2–4 | **not supported**: the game ends when the first player empties their hand |
 | Anything else a platform allows | record it with `observe`; marked unverified (section 6.5) |
 
@@ -529,12 +600,22 @@ of the cards they still hold. Real players' choices do depend on their hands, so
 conditional distribution differs: a pass makes "holds a stronger pair" somewhat less likely,
 without proving it. That gap is the subject of Stage 3.
 
+**The event.** Sections 9 to 11 count *ordinary* counters, the Stage 1A question: a stronger
+combination of the same kind. Since Stage 1D the event can be any legal counter, chops included
+(section 12), and the same counting applies:
+
+```text
+P(can counter) = 1 - N_safe / N_total
+N_safe  = allocations in which no counted opponent holds any counted kind of counter
+N_total = all allocations consistent with the hard facts (never depends on the move or the rules)
+```
+
 **Input validation** in the snapshot API rejects these inputs:
 
 * invalid card IDs, including `True`, which would otherwise silently become 3♣ because
   `True == 1` in Python;
 * duplicates, and cards that are both in the hand and played;
-* moves that are not a single, pair or triple, or not in your hand;
+* moves that are not a recognised combination, or not in your hand;
 * negative or oversized hand sizes, and the wrong number of opponents;
 * counts that do not add up to 52;
 * a game in which every opponent has 0 cards.
@@ -639,8 +720,8 @@ N_safe = sum over v_0 + ... + v_12 = (nA, nB, nC) of T_0(v_0) · T_1(v_1) ···
 same counts have exactly the same safe completions, so adding their counts is valid: this is the
 state-sufficiency property dynamic programming needs.
 
-Straights and consecutive pairs span ranks, which breaks this argument. That is why they are
-Stage 1D and need a larger state.
+Straights and consecutive pairs span ranks, which breaks this argument. That is why Stage 1D adds
+streaks to the state (section 12).
 
 ### 10.3 Suit-dependent legality
 
@@ -742,24 +823,309 @@ K♠ than 5♦; that would need evidence beyond hard facts. The tests check thre
 * summing over cards gives each opponent's remaining count;
 * the closed form equals brute-force enumeration on random constrained states.
 
-## 12. Verification
+## 12. Every counter: four of a kind, sequences and chops (Stage 1D)
 
-### 12.1 Independent references
+### 12.1 Which combinations count as counters
+
+A counter is any combination an opponent may legally play on your move. Under the default
+rules:
+
+| Your move | Ordinary counters | Chops (each switchable) |
+|---|---|---|
+| a single (not a 2) | a higher single | none |
+| a single 2 | a higher 2 | four of a kind; three consecutive pairs; four consecutive pairs |
+| a pair (not 2s) | a stronger pair | none |
+| a pair of 2s | a stronger pair of 2s | four of a kind; four consecutive pairs |
+| a triple | a higher triple | none |
+| four of a kind | a higher four of a kind | four consecutive pairs |
+| a straight of L cards | a stronger straight of L cards | none |
+| k consecutive pairs | stronger k consecutive pairs | for k = 3: four of a kind; four consecutive pairs |
+
+An opponent who holds a longer sequence also holds its shorter parts. So six consecutive pairs
+count as holding four consecutive pairs, and a straight from 5 to 10 contains three-card
+straights ending at 7, 8, 9 and 10.
+
+The engine does not keep its own copy of this table. `probability/counters.py` finds it by
+probing the rule function `counter_category` (section 5.2): it offers stand-in combinations of
+every shape (same-rank combinations of every size, sequences of every length) and keeps the
+shapes that can counter your move in a counted category. If the rules in `combinations.py`
+change, the engine follows automatically.
+
+### 12.2 Four of a kind reuses the original dynamic programme
+
+Singles, pairs, triples and four of a kind lie inside one rank. Whether an opponent's cards at a
+rank contain a counter can be decided at that rank, exactly as in section 10. For each rank the
+engine examines every subset of the cards an opponent could receive there (at most 16) and asks
+`counter_category` about every combination inside it. Fixed cards take part: if A is known to
+hold K♥ and receives K♠ K♣ K♦, A holds four kings.
+
+When all four cards of a rank are genuinely unknown and nothing else is constrained, the
+hypergeometric distribution gives
+
+```text
+P(opponent A holds all four) = C(N - 4, nA - 4) / C(N, nA) = C(nA, 4) / C(N, 4)
+```
+
+For one rank, different opponents holding all four are mutually exclusive, so their probabilities
+add. A test checks 7/715 for four kings among 13 unknown cards with hands of 5, 4 and 4. Fours of
+*different* ranks can coexist, though, which is why the general case uses the DP and not a
+formula.
+
+### 12.3 Why counts are not enough for sequences
+
+The Stage 1A DP merges partial deals with the same card counts (section 10.2). That argument
+needs every counter to lie inside one rank, and sequences do not. Suppose ranks 5 and 6 are
+dealt, and in two partial deals opponent A has two cards:
+
+```text
+deal 1: A holds 5S 6S        deal 2: A holds 5S 5H
+```
+
+Both have count 2, so the old DP would merge them. Now deal 7C to A. Deal 1 gives 5S 6S 7C, a
+straight; deal 2 gives 5S 5H 7C, which is not. The future of a partial deal depends on more than
+counts.
+
+### 12.4 Streaks
+
+The extra information is a **streak**: for each opponent, the number of consecutive ranks,
+ending at the rank just dealt, at which they hold enough cards. For straights "enough" is at
+least one card; for consecutive pairs it is at least two. A streak is about the latest ranks,
+not the longest run anywhere in the hand.
+
+```python
+new_streak = old_streak + 1 if cards_received >= 1 else 0     # straights
+new_streak = old_streak + 1 if cards_received >= 2 else 0     # consecutive pairs
+```
+
+| Rank | Cards to A | Straight streak | Pair streak |
+|---|---:|---:|---:|
+| 5 | 2 | 1 | 1 |
+| 6 | 3 | 2 | 2 |
+| 7 | 1 | 3 | 0 |
+| 8 | 2 | 4 | 1 |
+| 9 | 2 | 5 | 2 |
+| 10 | 4 | 6 | 3 |
+| J | 2 | 7 | 4 |
+
+Two cards of one rank raise a straight streak by one only: a straight needs consecutive ranks,
+not many cards. Three or four cards of a rank still count as a pair. 2s can never join a
+sequence, so dealing the 2s resets every streak.
+
+The state becomes counts plus streaks, stored sparsely as a dictionary from tuples to counts and
+kept one rank layer at a time:
+
+```text
+dp[r][a, b, c][sA, sB, sC] = number of safe ways to deal the first r ranks
+                             giving A, B, C these counts and these streaks
+start: dp[0][0, 0, 0][0, 0, 0] = 1
+dp[r+1][a+x, b+y, c+z][sA', sB', sC'] += dp[r][a, b, c][sA, sB, sC] * M
+```
+
+Here M is the number of assignments of rank r's actual cards that lead to that transition
+(section 12.6).
+
+### 12.5 Recognising a counter run, and the top card's suit
+
+A run of L consecutive ranks ending at rank e exists exactly when the new streak at e is at
+least L. Whether that run is a counter depends only on L, on e, and on the cards the opponent
+holds at e:
+
+* **Ordinary comparison** looks at the top card only: rank e, and the best suit among the
+  opponent's cards at e under the configured suit order. Suits of earlier ranks are never
+  needed, so they are not stored.
+* **Chopping** looks at the shape only (three or four consecutive pairs).
+
+The engine builds the run with the opponent's real top-rank cards and stand-in cards below, and
+asks `counter_category`. It tries every card at e (straights), or every pair at e (consecutive
+pairs). A test checks, for hundreds of random runs and targets, that real lower cards never
+change the answer.
+
+A completed run that is *weaker* than your move is not a counter, and the deal stays in the
+DP. Take a target of 7♠ 8♣ 9♦: holding 7♣ 8♥ 9♠ ties on rank and loses on suit, but the same
+streak can still reach 10 at the next rank and produce a stronger straight.
+
+### 12.6 Counting the assignments of a rank exactly
+
+Two assignments that give everyone the same number of cards can still differ in which suits
+each opponent receives, in whether fixed owners are respected, and in whether they complete a
+counter. So the engine never uses the multinomial shortcut. For each rank it enumerates every
+actual assignment of that rank's cards: at most 3⁴ = 81, and fixed cards go only to their
+owner. It then groups the assignments by a signature that holds everything the future can
+depend on:
+
+* the cards each opponent receives;
+* for each tracked streak, whether it extends;
+* for each tracked streak, which run lengths would be counters if completed at this rank.
+
+M is the number of assignments in a group, and it is never multiplied by anything else.
+
+### 12.7 Keeping the state small, and why it stays exact
+
+**Capping.** A streak is stored as min(streak, Lmax − 1), where Lmax is the longest counted run.
+A streak s is only ever used in the test s + 1 ≥ L for some L ≤ Lmax, and in the update to
+s + 1. Every s ≥ Lmax − 1 passes every such test now and after any extension. So all those
+values behave identically, and one stored value represents them.
+
+**Resetting useless streaks.** After rank r, a streak matters only for runs that include rank r.
+A run that starts later is detected just as well from a streak of 0. A streak can still
+complete a counter only if both of these hold:
+
+* enough consecutive ranks follow (up to the ace) at which the opponent could receive enough
+  cards;
+* the opponent's remaining hand size can absorb those cards.
+
+If neither holds for any counted length, the streak is reset to 0. Its future is then
+identical to that of a streak of 0, so equivalent partial deals merge.
+
+**Only streaks that can matter.** These are skipped:
+
+* opponents whose counters are not counted (not eligible, not targeted);
+* opponents with fewer cards than the shortest counted run needs: 4 cards for four of a kind
+  (a same-rank check, so no streak at all), 6 for three pairs, 8 for four pairs, L for a straight.
+
+Skipped opponents still receive cards, because they affect everyone else's odds.
+
+**Query-dependent state.**
+
+| Question | Extra state |
+|---|---|
+| ordinary single, pair, triple or four of a kind; chops by four of a kind only | none: the Stage 1A counts-only DP |
+| a straight | straight streaks |
+| consecutive pairs, or any question that consecutive pairs could chop (a 2, a pair of 2s, four of a kind, three pairs) | pair streaks |
+
+No current rule needs straight and pair streaks at once. The code supports several streak
+kinds per opponent, should a future rule need them.
+
+**The final count.** The answer adds every final state whose counts equal the hand sizes,
+whatever its streaks. The 2s are dealt last and never extend a sequence, so every streak ends at
+0 and exactly one final state remains. A test records this.
+
+Section 15.5 measures the effect of these steps. For example, the 10-card straight drops from
+225,737 states to 7,322. All of them are checked against the unoptimised DP (`normalise=False`)
+and against brute force.
+
+### 12.8 Overlapping counters and the union
+
+Kinds of counter overlap:
+
+* four consecutive pairs always contain three consecutive pairs;
+* one hand can hold four of a kind and consecutive pairs at the same time;
+* several opponents can each hold a counter.
+
+So the probabilities of the kinds must never be added. Complementary counting handles every
+overlap at once: a deal is unsafe as soon as any counted opponent holds any counted kind of
+counter, and it is excluded once.
+
+```text
+P(any counter) = 1 - N_safe / N_total
+```
+
+The breakdown runs the DP once per kind, restricted to that kind, and once for the union. In
+fixture D the parts are 11/45 and 1/45 but the union is 11/45. In fixture E the parts are 15/45
+and 15/45, the union is 29/45, and so both kinds together occur with 1/45. Every display labels
+the kinds as overlapping.
+
+### 12.9 Eligibility for chops
+
+The engine keeps three masks apart:
+
+* **target:** whose hand the question is about;
+* **ordinary eligibility:** who may respond normally;
+* **chop eligibility:** who may use a chop now.
+
+The tracker supports strict turn order with pass lockout for chops too, so it passes the same
+mask for both kinds of eligibility. Chopping after passing or out of turn would need gameplay
+rules first:
+
+* who may interrupt, and when;
+* whether passed players re-enter;
+* who acts next;
+* how competing interruptions and the end of a round are handled.
+
+These differ between platforms and are not invented here. The options are shown disabled in
+Settings.
+
+## 13. Rule settings (Stage 1D.5)
+
+### 13.1 What can be configured
+
+| Setting | Where | Default |
+|---|---|---|
+| Suit order | Settings; `--rules` file | ♠ < ♣ < ♦ < ♥ |
+| A pair beats a same-rank pair with a stronger top suit | Settings; `--rules` file | yes |
+| Chopping on or off, and each of the eight relations | Settings; `--rules` file | all on |
+| Whoever holds 3♠ starts | setup screen; `--three-spades-rule` | off |
+| The first play must include 3♠ | setup screen; `--first-play-3s` | off |
+| Direction of play, who starts | setup screen; `--counterclockwise`, `--start` | asked, never assumed |
+| Chopping after passing, chopping out of turn | shown disabled | not supported |
+| Theme (light, dark, match the system), exact fractions | Settings (browser only) | light, shown |
+
+The tracker's legality checks and the probability engine read the same `GameRules` object, so
+they cannot disagree. Changing the suit order changes which plays are legal and every
+probability together.
+
+### 13.2 Game rules and application preferences
+
+The specification's structure maps onto the existing classes, without duplicates:
+
+| Concept | Implementation |
+|---|---|
+| ComparisonRules | `TienLenRules` (suit order, same-rank pairs) |
+| ChoppingRules | `ChoppingRules` (master switch and eight relations) |
+| OpeningRules | the two 3♠ flags of `GameRules` |
+| TurnRules | none yet: strict turn order and pass lockout are fixed |
+| ApplicationPreferences | the page's own settings, kept in the browser |
+
+### 13.3 Validation
+
+* The suit order must name each suit exactly once.
+* Every switch must be true or false, and unknown rule names are rejected.
+* Either opening rule means the starter holds 3♠, so these are rejected before play starts:
+  * you start without holding 3♠;
+  * you hold 3♠ but someone else starts.
+
+  The first-play rule alone used to accept both.
+
+### 13.4 Persistence, and why a game's rules never change
+
+* The page keeps its settings in the browser and uses them for every new game.
+* Each game's record carries its own rules (the `rules` object of the save format), so a saved
+  game replays and is analysed under the rules it was played with. Changing the settings
+  afterwards changes nothing in it.
+* A game's rules are fixed once it starts. Settings, and `rules` in the CLI, show them read-only.
+* A rules file for `track.py --rules` has the same shape; missing entries keep their defaults:
+
+```json
+{
+  "suit_order": [0, 1, 2, 3],
+  "same_rank_pairs_compare_by_suit": true,
+  "chopping": {"enabled": true, "four_of_a_kind_chops_single_two": false}
+}
+```
+
+## 14. Verification
+
+### 14.1 Independent references
 
 * **Brute force** (`probability/brute_force.py`) enumerates every feasible allocation:
   * it deals the genuinely unknown cards into the slots and adds each opponent's fixed cards;
-  * it tries every subset of each counted opponent's whole hand.
+  * it offers every subset of each counted opponent's whole hand, of every size, to `recognise`
+    and `counter_category`;
+  * it records which kinds of counter occur together, so every overlap can be checked exactly.
 
-  It does not use the DP or the multinomial formula. A second function enumerates card-ownership
-  marginals.
+  It does not group cards by rank, track streaks, or use the DP or the multinomial formula. A
+  second function enumerates card-ownership marginals.
 * **Monte Carlo** (`probability/monte_carlo.py`) shuffles only the genuinely unknown cards into
-  the slots, keeps fixed cards in place, and reports a Wilson interval.
+  the slots, keeps fixed cards in place, and reports a Wilson interval. Each simulated hand is
+  scanned whole: same-rank subsets, and every run of a counted length with each possible top
+  card or top pair, are built as real combinations and judged by `counter_category`. It checks
+  full 39-card positions that brute force cannot reach.
 * **A random-game simulator** (`tests/test_random_games.py`) deals four real hands and plays legal
   moves. It sometimes passes even when it could play, as real players do. Only your hand is given
   to the tracker. After every event the test checks that everything the tracker claims as a hard
   fact is true of the actual deal.
 
-### 12.2 The specification's fixtures
+### 14.2 The specification's fixtures
 
 | Fixture | Expected | Result |
 |---|---|---|
@@ -771,7 +1137,19 @@ K♠ than 5♦; that would need evidence beyond hard facts. The tests check thre
 The Stage 1A cases still hold: test cases 1–4, the opening-lead closed forms 6/19 and 534/703,
 singles (20/21), and triples (3/44, 13/70).
 
-### 12.3 The test suite (467 tests, `python -m pytest`)
+The Stage 1D specification's fixtures were first checked with a separate literal brute force
+written for the purpose, then with the new engine. All five values in the specification are
+correct:
+
+| Fixture | Expected | DP (with and without streak optimisations) and brute force |
+|---|---|---|
+| A: 2♥ against K♠K♣K♦K♥ 5♠ 7♦, capacities 4-2-0, four of a kind chops a 2 | 15 total, 1 unsafe, 1/15; 0 with the chop switched off | equal |
+| B: 7♠8♣9♦ against 7♥8♦9♥ 3♣, 3-1-0 | 4 total, 1 unsafe, 1/4; 0 when 9♥ becomes 9♠ | equal |
+| C: 2♥ against 7♠7♥8♠8♥9♠9♥ 3♣ J♦, 6-2-0, three pairs chop a 2 | 28 total, 1 unsafe, 1/28 | equal |
+| D: 2♥ against 5–8 pairs 3♣ J♦, 8-2-0 | three pairs 11/45, four pairs 1/45, union 11/45 (not 12/45); 1/45 without the three-pairs chop | equal |
+| E: 2♥ against 7♠7♣7♦7♥8♠8♥9♠9♥ 3♣ J♦, 8-2-0, both chops | four of a kind 15/45, three pairs 15/45, both 1/45, union 29/45 | equal |
+
+### 14.3 The test suite (821 tests, `python -m pytest`)
 
 | Area | What is tested |
 |---|---|
@@ -782,9 +1160,13 @@ singles (20/21), and triples (3/44, 13/70).
 | Probability integration | unchanged results without constraints; eligibility derived from the game; targets never changing eligibility or the game; ineligible opponents keeping their cards; individual and combined values; fixed cards in comparisons; consistent numerator and denominator; infeasible constraints rejected; 200 random constrained states equal to brute force; card-ownership marginals equal to brute force |
 | Random complete games | 40 seeded games, every hard fact checked against the true deal after every event; save/load and replay give identical states; undoing every action returns to the deal; analysis coherent mid-game |
 | Interfaces | the tracker CLI (scripted sessions, setup questions, the order of play shown clockwise and counterclockwise, the starter asked rather than assumed, named players checked against the turn order, save/load, observation-only, errors, game over), the original CLI, and the browser page's API and server (seating and direction, the starter asked rather than assumed, actions following the turn order, refused and observation-only actions, undo as a shorter record, corrupted records, moves that do not beat the table, odds equal to the engine's) |
+| Stage 1D counters | the five fixtures; the four-of-a-kind closed form; missing ranks and missing pairs breaking runs; three or four cards counting as a pair; 2s never extending a sequence; longer runs containing shorter counters; the best top card; custom suit orders; fixed owners completing four of a kind, a straight and consecutive pairs; hands too small for a combination; ineligible opponents keeping their cards; individual targets; every opponent ineligible; separate chop eligibility; the denominator unchanged across moves and rules; every chop switch; categories restricted and reported |
+| Stage 1D cross-checks | 250 seeded random states (random suit orders, chopping switches, fixed owners, masks) where the optimised DP, the unoptimised DP and brute force agree exactly, category by category; 30 simulated games whose late positions are checked combination by combination; Monte Carlo on full 39-card positions; stand-in lower cards never changing a rule decision; same-rank predicates equal to whole-hand enumeration; one final streak state |
+| Rule settings | round trip through JSON; invalid suit orders, switches and names rejected; contradictory opening rules rejected and the 3♠ deduction made; saved games keeping their rules and analysis; the suit order driving legality; a chop legal only when switched on, with undo and replay; the engine counting only allowed chops; every playability status; analysis never changing the game; `track.py --rules`, `rules` and `analyse` for sequences; `main.py --chopping` |
+| Browser API (Stage 1D) | settings defaults; new games taking and keeping their rules; invalid rule settings explained; reports for every combination with categories and their union; switched-off chops listed; the move that ends the game; the moves cache key following the game's suit order; sequences listed without odds |
 | Stage 1A material | all the earlier tests, unchanged |
 
-### 12.4 Mutation checks
+### 14.4 Mutation checks
 
 To confirm that the tests can catch real mistakes, bugs were planted in throwaway copies of the
 new code and the full suite was run against each:
@@ -801,39 +1183,65 @@ new code and the full suite was run against each:
 | Card ownership uses remaining counts instead of unknown slots | 4 |
 
 Earlier stages ran the same check on the DP core and on the singles and triples code (section
-14).
+16).
 
-## 13. Benchmark results
+The Stage 1D engine, the report and the page were checked the same way with
+`benchmarks/mutation_check.py`, which copies the repository for every planted bug and runs all
+821 tests:
+
+| Planted bug | Tests failing |
+|---|---|
+| Never reset a streak | 45 |
+| A streak needs exactly the minimum (exactly one card per rank for straights, exactly two for pairs) | 53 |
+| 2s may extend a sequence | 9 |
+| Ignore the top card's suit in sequences | 25 |
+| DP ignores fixed owners | 132 |
+| The report adds the overlapping categories instead of computing the union | 1 |
+| The engine ignores the chopping settings | 19 |
+| Streak cap one too small | 76 |
+| Useless-streak reset off by one | 54 |
+| Runs ending at their earliest possible rank are missed | 6 |
+| The moves cache ignores the game's suit order | 1 |
+| Take one final streak state instead of summing all | none: an equivalent change (section 16, point 18) |
+
+Eleven of the twelve are caught. The survivor cannot be caught by any test, because after the
+2s every streak is 0 and only one final state exists.
+
+## 15. Benchmark results
 
 These are actual runs on Python 3.12.10, Windows 11, on an AMD64 Family 25 CPU. Deals and games
 come from fixed seeds. Timings vary between runs by more than the differences between versions,
 so treat single-digit-millisecond differences as noise.
 
-### 13.1 The exact DP (`benchmarks/benchmark_pair_probability.py`)
+### 15.1 The exact DP (`benchmarks/benchmark_pair_probability.py`)
 
-DP times are the median of 15 runs; brute force was run once, up to 300,000 allocations. Seeds for
-the single and triple rows were picked so their probabilities lie strictly between 0 and 1.
+These are re-run on the Stage 1D engine. DP times are the median of 15 runs, each with the
+engine's caches cleared first. Brute force was run once, up to 300,000 allocations; it is faster
+than in earlier versions because it now remembers each distinct hand's answer. Seeds for the
+single and triple rows were picked so their probabilities lie strictly between 0 and 1. These
+are ordinary-counter questions (Stage 1A); section 15.4 covers chops and sequences.
 
 | Stage | Unknown cards | Opponent sizes | Eligible | Proposed move (in hand) | Allocations | Reachable DP states (max per layer) | DP time | Brute-force time | Counts agree | P(can beat) |
 |---|---|---|---|---|---|---|---|---|---|---|
-| early (opening lead) | 39 | 13-13-13 | y y y | 5C 5H (weakest pair) | 8.448e+16 | 84 (45) | 5.99 ms | not run (too many allocations) | n/a | exactly 1 |
-| early (opening lead) | 39 | 13-13-13 | y y y | 2C 2H (strongest pair) | 8.448e+16 | 873 (145) | 19.64 ms | not run (too many allocations) | n/a | exactly 0 |
-| early | 35 | 12-11-12 | y y y | 9S 9D (strongest pair) | 1.128e+15 | 497 (114) | 8.22 ms | not run (too many allocations) | n/a | exactly 1 |
-| mid | 24 | 9-7-8 | y n y | 10S 10C (weakest pair) | 8.414e+09 | 417 (60) | 3.59 ms | not run (too many allocations) | n/a | 75.2870% |
-| mid | 18 | 7-6-5 | y y y | QC QH (strongest pair) | 1.470e+07 | 240 (36) | 1.76 ms | not run (too many allocations) | n/a | 87.1795% |
-| late | 14 | 5-5-4 | y y y | 5C 5H (weakest pair) | 252,252 | 140 (24) | 2.46 ms | 6,086 ms | yes | exactly 1 |
-| late | 12 | 5-4-3 | y y n | QD QH (weakest pair) | 27,720 | 128 (18) | 0.74 ms | 610 ms | yes | 43.2323% |
-| late | 9 | 3-2-4 | y y y | 9S 9C (weakest pair) | 1,260 | 72 (11) | 0.57 ms | 36 ms | yes | exactly 0 |
-| mid | 24 | 9-7-8 | y n y | 2C (strongest single) | 8.414e+09 | 345 (60) | 9.20 ms | not run (too many allocations) | n/a | 92.3913% |
-| late | 9 | 3-2-4 | y n y | 2C (strongest single) | 1,260 | 94 (11) | 0.91 ms | 58 ms | yes | 77.7778% |
-| early (opening lead) | 39 | 13-13-13 | y y y | QS QC QH (weakest triple) | 8.448e+16 | 910 (147) | 17.28 ms | not run (too many allocations) | n/a | 29.7297% |
-| late | 14 | 5-5-4 | y y y | 5C 5D 5H (weakest triple) | 252,252 | 173 (24) | 1.46 ms | 10,385 ms | yes | 6.5934% |
-| stress: nobody eligible | 39 | 13-13-13 | n n n | 5C 5H (weakest pair) | 8.448e+16 | 873 (145) | 12.38 ms | not run (too many allocations) | n/a | exactly 0 |
+| early (opening lead) | 39 | 13-13-13 | y y y | 5C 5H (weakest pair) | 8.448e+16 | 84 (45) | 1.99 ms | not run (too many allocations) | n/a | exactly 1 |
+| early (opening lead) | 39 | 13-13-13 | y y y | 2C 2H (strongest pair) | 8.448e+16 | 873 (145) | 20.51 ms | not run (too many allocations) | n/a | exactly 0 |
+| early | 35 | 12-11-12 | y y y | 9S 9D (strongest pair) | 1.128e+15 | 497 (114) | 4.27 ms | not run (too many allocations) | n/a | exactly 1 |
+| mid | 24 | 9-7-8 | y n y | 10S 10C (weakest pair) | 8.414e+09 | 417 (60) | 4.05 ms | not run (too many allocations) | n/a | 75.2870% |
+| mid | 18 | 7-6-5 | y y y | QC QH (strongest pair) | 1.470e+07 | 240 (36) | 1.97 ms | not run (too many allocations) | n/a | 87.1795% |
+| late | 14 | 5-5-4 | y y y | 5C 5H (weakest pair) | 252,252 | 140 (24) | 1.10 ms | 1,430 ms | yes | exactly 1 |
+| late | 12 | 5-4-3 | y y n | QD QH (weakest pair) | 27,720 | 128 (18) | 0.98 ms | 193 ms | yes | 43.2323% |
+| late | 9 | 3-2-4 | y y y | 9S 9C (weakest pair) | 1,260 | 72 (11) | 0.71 ms | 13 ms | yes | exactly 0 |
+| mid | 24 | 9-7-8 | y n y | 2C (strongest single) | 8.414e+09 | 345 (60) | 4.66 ms | not run (too many allocations) | n/a | 92.3913% |
+| late | 9 | 3-2-4 | y n y | 2C (strongest single) | 1,260 | 94 (11) | 0.87 ms | 18 ms | yes | 77.7778% |
+| early (opening lead) | 39 | 13-13-13 | y y y | QS QC QH (weakest triple) | 8.448e+16 | 910 (147) | 17.58 ms | not run (too many allocations) | n/a | 29.7297% |
+| late | 14 | 5-5-4 | y y y | 5C 5D 5H (weakest triple) | 252,252 | 173 (24) | 1.49 ms | 1,285 ms | yes | 6.5934% |
+| stress: nobody eligible | 39 | 13-13-13 | n n n | 5C 5H (weakest pair) | 8.448e+16 | 873 (145) | 16.64 ms | not run (too many allocations) | n/a | exactly 0 |
 
-### 13.2 Old versus new DP
+### 15.2 Old versus new DP (Stage 1C)
 
-The same benchmark was run twice with the previous commit's engine (`39330e3`, before fixed
-ownership and target masks) and twice with the new one, alternating:
+This comparison is from Stage 1C and is kept for the record; section 15.6 compares Stage 1D with
+Stage 1C. The same benchmark was run twice with the previous commit's engine (`39330e3`, before
+fixed ownership and target masks) and twice with the then-new one, alternating:
 
 | Position | Proposed move | Old DP (runs 1, 2) | New DP (runs 1, 2) | Same P(can beat) |
 |---|---|---|---|---|
@@ -855,40 +1263,135 @@ The results are identical. The timings overlap: the median over all rows was 3.5
 code and 4.3 ms for the new, but per-row differences go both ways and are no larger than the
 variation between two runs of the same code.
 
-### 13.3 Tracker and Stage 1C queries (`benchmarks/benchmark_tracker.py`)
+### 15.3 Tracker and Stage 1C queries (`benchmarks/benchmark_tracker.py`)
 
-These were measured on 20 seeded random games, 1,161 events in total (58 per game on average).
-The probability rows use each game's mid-game position.
+These were measured on 20 seeded random games, 1,161 events in total (58 per game on average),
+re-run on the Stage 1D engine with cold caches. The probability rows use each game's mid-game
+position and the game's rules, chops included.
 
 | Operation | Time |
 |---|---|
-| Record one event (validate, update, check invariants) | 75 us |
-| Replay a full game (72 events) | 5.38 ms |
-| Undo the last event of that game (replays the rest) | 4.70 ms |
-| Save that game to JSON and load it back | 6.25 ms |
-| Pair P(can beat), no fixed cards | median 3.32 ms, max 4.72 ms (13 positions) |
-| Pair P(can beat), with 3S fixed to an opponent | median 3.52 ms, max 4.81 ms (3 positions) |
-| Per-opponent report (3 targeted + 2 combined DP runs) | median 17.06 ms, max 25.01 ms (16 positions) |
-| Card-ownership probabilities for all unseen cards | median 0.07 ms, max 0.11 ms (16 positions) |
-| Full status: table, hands, odds and one analysis | median 16.16 ms, max 22.71 ms (16 positions) |
+| Record one event (validate, update, check invariants) | 85 us |
+| Replay a full game (72 events) | 6.22 ms |
+| Undo the last event of that game (replays the rest) | 6.62 ms |
+| Save that game to JSON and load it back | 7.34 ms |
+| Pair P(can beat), no fixed cards | median 2.50 ms, max 3.84 ms (13 positions) |
+| Pair P(can beat), with 3S fixed to an opponent | median 2.11 ms, max 3.47 ms (3 positions) |
+| Per-opponent report (3 targeted + 2 combined DP runs) | median 12.39 ms, max 16.79 ms (16 positions) |
+| Card-ownership probabilities for all unseen cards | median 0.08 ms, max 0.11 ms (16 positions) |
+| Full status: table, hands, odds and one analysis | median 13.26 ms, max 17.39 ms (16 positions) |
 
 What this shows:
 
 * **State tracking is cheap enough to replay on every undo.** That is why undo is implemented as
   a replay rather than an inverse update: exactness is free.
-* **No caching was added.** The slowest interactive command (a full report) takes about 25 ms, so
-  caching would add invalidation risk for no visible gain. A cache key would have to include the
-  unknown cards, capacities, fixed owners, the move, both masks and the rules.
+* **Only safe caching.** Stage 1D caches the rule probes and the rank analyses, keyed by
+  everything they depend on: the target, the comparison and chopping rules, the categories, and
+  a rank's unknown cards. The DP results themselves are not cached. A key for them would need the
+  unknown cards, capacities, fixed owners, the move, every mask and the rules, and a report is
+  fast enough without one.
 * **Fixed ownership costs nothing measurable.**
-* **Brute force is far too slow beyond late positions.** It took 6 s for 252,252 allocations. At
-  that rate the opening lead would take tens of thousands of years; that figure is an
-  extrapolation, not a measurement.
+* **Brute force is far too slow beyond late positions.** It took 1.4 s for 252,252 allocations.
+  At that rate the opening lead (8.4 × 10^16 allocations) would take about 15,000 years; that
+  figure is an extrapolation, not a measurement.
 
-## 14. Review of the specifications
+### 15.4 Stage 1D queries (`benchmarks/benchmark_stage1d.py`)
 
-Both specifications were checked before coding: every fixture (Stage 1A test cases 1–4, Stage
-1C fixtures A–D) and the 8.45 × 10^16 count were verified independently. None of the points below
-changes an agreed algorithm.
+Every time is a cold, first-time query: the rule probes and rank analyses that the engine caches
+are cleared before each run. Memory is the peak the query allocated, measured with `tracemalloc`
+in a separate run. "Early" positions have all 39 other cards unknown, with hands of 13, 13 and 13.
+The "spread" hand holds one card of every rank, so the opponents hold three of each and no run
+is blocked: the hardest case for straights.
+
+| Position | Query | Unknown | States (peak layer) | Median time | Peak memory | Brute force |
+|---|---|---|---|---|---|---|
+| Early | single 7S, ordinary only (fast path) | 39 | 185 (91) | 4.6 ms | 35 KiB | - |
+| Early | pair 9C 9D, ordinary only (fast path) | 39 | 729 (145) | 9.2 ms | 53 KiB | - |
+| Early | triple 9C 9D 9H, ordinary only | 39 | 965 (145) | 16.0 ms | 57 KiB | - |
+| Early | single 2H, chopping off (fast path) | 39 | 965 (145) | 19.7 ms | 58 KiB | - |
+| Early | single 2H, only three pairs chop | 39 | 3,050 (861) | 41.8 ms | 165 KiB | - |
+| Early | single 2H, every chop | 39 | 3,050 (861) | 40.8 ms | 190 KiB | - |
+| Early | single 2H, every chop, one target | 39 | 1,504 (253) | 23.8 ms | 113 KiB | - |
+| Early | single 2H, every chop, 3C fixed | 39 | 2,828 (841) | 38.5 ms | 189 KiB | - |
+| Early | pair 2D 2H, every chop | 39 | 2,411 (495) | 31.2 ms | 135 KiB | - |
+| Early | four of a kind 9s, every chop | 39 | 2,411 (495) | 25.3 ms | 135 KiB | - |
+| Early | 3-card straight 7S 8S 9S | 39 | 6,405 (1,965) | 77.9 ms | 342 KiB | - |
+| Early | 5-card straight 3S..7S | 39 | 3,107 (616) | 88.9 ms | 128 KiB | - |
+| Early | 7-card straight 3S..9S (all four 9s yours) | 39 | 965 (145) | 13.3 ms | 85 KiB | - |
+| Early | 3-card straight, spread hand | 39 | 11,268 (2,346) | 113.9 ms | 533 KiB | - |
+| Early | 5-card straight, spread hand | 39 | 32,068 (7,659) | 330.6 ms | 2,157 KiB | - |
+| Early | 8-card straight, spread hand | 39 | 25,727 (5,618) | 289.9 ms | 1,873 KiB | - |
+| Early | 10-card straight, spread hand | 39 | 7,322 (1,109) | 113.6 ms | 213 KiB | - |
+| Early | three pairs 4-5-6, every chop | 39 | 5,086 (1,395) | 50.3 ms | 317 KiB | - |
+| Early | four pairs 4-5-6-7, every chop | 39 | 5,945 (1,632) | 69.9 ms | 416 KiB | - |
+| Mid | single 2H, every chop | 20 | 271 (41) | 3.3 ms | 53 KiB | - |
+| Mid | four of a kind 9s, every chop | 20 | 271 (41) | 2.8 ms | 39 KiB | - |
+| Mid | 5-card straight 3S..7S | 20 | 335 (56) | 4.5 ms | 42 KiB | - |
+| Late | single 2H, every chop | 9 | 87 (11) | 1.0 ms | 28 KiB | agrees |
+| Late | pair 9C 9D, every chop | 9 | 87 (11) | 1.3 ms | 13 KiB | agrees |
+| Late | 3-card straight 7S 8S 9S | 9 | 102 (19) | 1.7 ms | 25 KiB | agrees |
+
+Observations:
+
+* The hardest query measured is a 5-card straight from the spread hand: 32,068 states in
+  0.33 s and about 2 MiB.
+* Longer straights get cheaper again. Fewer runs are long enough, and the useless-streak reset
+  discards streaks that can no longer reach the length.
+* The 7-card straight with all four 9s in your hand is as cheap as the fast path. No opponent
+  run can pass through rank 9, so every streak is reset immediately.
+* By mid-game every query takes a few milliseconds.
+
+### 15.5 Effect of the streak optimisations
+
+Capping is always on. These runs switch the useless-streak reset and the skipping of short hands
+off (`normalise=False`) and on, at the start of a game:
+
+| Query (start of game) | States without | Time without | States with | Time with | Same result |
+|---|---|---|---|---|---|
+| single 2H, every chop | 5,950 | 54 ms | 3,050 | 33 ms | yes |
+| 5-card straight, spread hand | 59,391 | 513 ms | 32,068 | 293 ms | yes |
+| 8-card straight, spread hand | 166,195 | 1,295 ms | 25,727 | 264 ms | yes |
+| 10-card straight, spread hand | 225,737 | 3,553 ms | 7,322 | 159 ms | yes |
+| four pairs 4-5-6-7 | 10,792 | 174 ms | 5,945 | 108 ms | yes |
+
+### 15.6 Ordinary singles, pairs and triples before and after Stage 1D
+
+The Stage 1C engine is loaded from git (commit 10319d0) and timed on the same positions:
+
+| Position | Move | Before | Now | Same result |
+|---|---|---|---|---|
+| Early | 7S | 10.37 ms | 4.22 ms | yes |
+| Early | 9C 9D | 17.00 ms | 9.30 ms | yes |
+| Early | 9C 9D 9H | 19.60 ms | 15.02 ms | yes |
+| Mid | 7S | 3.03 ms | 1.38 ms | yes |
+| Mid | 9C 9D | 4.50 ms | 3.22 ms | yes |
+| Mid | 9C 9D 9H | 4.36 ms | 3.87 ms | yes |
+
+There is no regression. The new rank analysis judges each subset of a rank's cards once, instead
+of checking every opponent's share of every assignment, so the fast path is faster than before.
+
+### 15.7 Whole reports
+
+One `analyse` (or one report in the page) runs several DPs:
+
+* one per opponent;
+* "anyone" and "may respond now";
+* one per kind of counter, when there are several.
+
+They run on a tracked game at its start, with cold caches:
+
+| Move | DP runs | Median time |
+|---|---|---|
+| 2H | 9 | 342 ms |
+| 9C 9D | 5 | 80 ms |
+| 3S 4S 5S 6S 7S | 5 | 184 ms |
+| 4S 4C 5S 5C 6S 6C | 8 | 349 ms |
+
+## 16. Review of the specifications
+
+Each specification was checked before coding. Every fixture was verified independently: Stage 1A
+test cases 1–4, Stage 1C fixtures A–D and Stage 1D fixtures A–E, as well as the 8.45 × 10^16 count.
+None of the points below changes an agreed algorithm.
 
 **From Stage 1A**
 
@@ -925,7 +1428,32 @@ changes an agreed algorithm.
     passes have just reset, so everyone may respond. The analysis notes when it is not your turn
     or your move would not beat the table.
 
-## 15. Design decisions
+**From Stage 1D**
+
+15. **The fixtures are correct.** All five (A–E) were reproduced by a literal brute force written
+    for the review, before any engine code changed (section 14.2).
+16. **The first-play rule implies the starter holds 3♠.** The tracker previously used that fact
+    only under the 3♠-starts rule. With "the first play must include 3♠" alone, it accepted:
+    * you starting without 3♠, which makes your first turn impossible;
+    * an opponent starting while you held 3♠.
+
+    Both are now rejected, and the 3♠ fact is used under either rule (section 13.3).
+17. **The page's move-strength cache could confuse moves under a custom suit order.** Its key used
+    the default suit order. For example, with hearts weakest, 9♠9♥ and 9♣9♥ shared a key but
+    differ in strength. The key now uses the game's own suit order, and a test that catches the
+    old key guards it.
+18. **"Take one final streak state instead of summing them" cannot be detected.** The 2s are dealt
+    last and never extend a sequence, so every streak ends at 0 and exactly one final state
+    remains. The code sums all matching final states, as specified, and a test records the
+    invariant; the planted bug survives because it changes nothing (section 14.4).
+19. **No rule in the specification needs straight and pair streaks at once,** so the extra state
+    for one query is one streak per counted opponent, never two.
+20. **Chopping after passing or out of turn needs gameplay rules first.** The specification lists
+    the questions: who may interrupt, re-entry, who acts next. They are documented but not
+    answered, because the answers differ between platforms. The engine already keeps a separate
+    chop-eligibility mask for when they are.
+
+## 17. Design decisions
 
 * **Event sourcing.**
   * The setup and the event log are the only canonical data. Everything else is derived, so
@@ -951,18 +1479,42 @@ changes an agreed algorithm.
   * `combinations.py` decides legality, `tracker.py` applies the rules of play, and
     `probability/` only counts.
   * Unsupported situations raise a named error and can be recorded as observation-only.
+* **One rule function shared by tracker and engine.** `counter_category` combines
+  `ordinary_beats` and `chops`. The engine never restates a rule: `counters.py` probes the rule
+  functions to learn which shapes can counter a move, and judges every subset and every run by
+  building real combinations.
+* **The Stage 1A DP stays the fast path.** Streaks are added only when a counted counter spans
+  several ranks, and only for opponents whose counters count and who hold enough cards. Ordinary
+  singles, pairs and triples run as fast as before (section 15.6).
+* **Optimisations are switchable and checked.** `solve_counter(query, normalise=False)` turns off
+  the streak reset and the skipping of short hands. The tests compare both settings with brute
+  force on hundreds of states.
+* **Caching only with complete keys.** Rule probes and rank analyses are cached by the target, the
+  rules and the rank's cards, so the several DP runs of one report share them. The page's moves
+  share a DP run only when kind, size and top-card strength under the game's own suit order
+  agree.
+* **Sequence odds on demand.** The page lists the straights and consecutive pairs in your hand but
+  computes their odds only when you pick one, instead of running streak DPs after every action.
 * **Exact arithmetic throughout:** integers and `Fraction`. Floats appear only for display.
 * **Earlier API decisions remain.** Results are frozen dataclasses with `to_dict()`, and the
-  specification's pairs-only functions remain as thin wrappers.
+  specification's pairs-only functions remain as thin wrappers. Without `chopping` the low-level
+  functions still answer the Stage 1A question (ordinary counters only), so old results are
+  unchanged.
 
-## 16. Known limitations
+## 18. Known limitations
 
-* **Combinations.** Probabilities cover ordinary singles, pairs and triples only. Straights, four
-  of a kind, consecutive pairs and chopping counters are Stage 1D. A 2 showing P = 0 is not
-  unbeatable, and the output says so.
 * **Uniform allocation.** The model ignores what plays and passes reveal about hands, so the true
-  conditional probabilities can differ. P(will beat) and P(win) are not computed, and nothing is
-  recommended.
+  conditional probabilities can differ. A player who keeps passing on a 2 probably lacks a chop,
+  but the model does not use that. P(will beat) and P(win) are not computed, nothing is
+  recommended, and nothing here has learned opponent behaviour or been shown to improve win rates.
+* **Chopping turn rules.** Chops follow strict turn order and pass lockout. Chopping after passing
+  or out of turn is not modelled, in the tracker or in the probabilities.
+* **Chops beyond the eight relations.** Only four of a kind and three or four consecutive pairs
+  chop, as in `ChoppingRules`. Longer consecutive pairs count through the four pairs they
+  contain; a relation such as five pairs chopping a triple of 2s would need a new switch.
+* **Sequence odds in the page.** The move list shows odds for same-rank moves only. Straights and
+  consecutive pairs are computed when picked: up to about a third of a second at the start of a
+  game, a few milliseconds later on (sections 15.4 and 15.7).
 * **Fixed ownership only.** The only hard ownership facts are fixed single cards (your hand,
   revealed cards, the 3♠ starter). Restrictions like "one of A or B" would need the counting-DP
   denominator.
@@ -976,10 +1528,18 @@ changes an agreed algorithm.
 * **Python versions.** The code is tested on CPython 3.12.10 only; `pyproject.toml` declares
   Python ≥ 3.10.
 
-## 17. Roadmap
+## 19. Roadmap
 
-* **Stage 1D:** exact probabilities for straights, four of a kind and consecutive pairs (with a
-  larger DP state for multi-rank combinations), plus configurable chopping counters.
+| Stage | Status |
+|---|---|
+| 1A: exact singles, pairs and triples | completed |
+| 1B: game state tracker | completed |
+| 1C: opponent hand reconstruction | completed at the hard-information level |
+| 1D.1–1D.4: four of a kind, straights, consecutive pairs, unified counters | completed |
+| 1D.5: configurable rule settings | completed |
+| 2: strategic hand analysis and move evaluation | future work |
+| 3: behaviour modelling, predictive simulation and self-play | future work |
+
 * **Stage 2, strategic evaluation:**
   * clearing weak cards and preserving control cards and useful combinations;
   * minimising the moves needed to empty the hand, and stopping opponents finishing.
@@ -989,8 +1549,11 @@ changes an agreed algorithm.
   observed decisions, opponent-specific styles, information-set Monte Carlo tree search and
   self-play, all in our own simulator.
 * **Other games:** Tấn and Phỏm, as separate packages under `games/` that reuse `core/`.
+* **Possible later features:** Bayesian inference from plays and passes, a bitmask DP for hand
+  decomposition, Monte Carlo strategic rollouts, information-set search, opponent-specific
+  models, and more appearance preferences. None is started.
 
-## 18. Project layout
+## 20. Project layout
 
 ```text
 core/
@@ -998,24 +1561,28 @@ core/
   validation.py            strict input checks shared by all layers
 games/tien_len/
   rules.py                 TienLenRules; singles, pairs and triples: kinds, strength, beats
-  combinations.py          all six combination kinds, ordinary comparison, ChoppingRules
+  combinations.py          all six kinds, ordinary comparison, ChoppingRules, counter_category
   game_state.py            PlayerView: a validated one-off snapshot (used by main.py)
-  tracker.py               Stage 1B/1C: GameSetup, events, GameState, GameTracker, reconstruction
+  tracker.py               Stage 1B/1C: GameSetup, GameRules, events, GameState, GameTracker,
+                           reconstruction, rules_to_dict / rules_from_dict
 probability/
-  query.py                 CounterQuery: cards, counts, move, eligibility, target, fixed owners
-  counter_probability.py   the exact DP and CounterResult
+  query.py                 CounterQuery: cards, counts, move, masks, fixed owners, chopping, categories
+  counters.py              Stage 1D: which shapes can counter a move; per-rank and per-run predicates
+  counter_probability.py   the exact DPs (counts-only and streak) and CounterResult, breakdowns
   pair_probability.py      the Stage 1A specification's pairs-only entry points
-  tracker_analysis.py      eligibility from the game, per-opponent reports, card ownership
+  tracker_analysis.py      game queries: eligibility, reports with categories, playability, ownership
   brute_force.py           independent exhaustive references (counters and ownership)
-  monte_carlo.py           secondary Monte Carlo estimator with Wilson intervals
+  monte_carlo.py           secondary Monte Carlo estimator (whole-hand scans) with Wilson intervals
 ui/
   server.py                the local web server (python -m ui), 127.0.0.1 only
   game_api.py              the page's JSON API: replays the posted game record with the tracker
   static/                  the page itself: index.html, app.js, style.css
-tests/                     467 pytest tests, including the random-game simulator
+tests/                     821 pytest tests, including the random-game simulator
 benchmarks/
   benchmark_pair_probability.py   DP timings and brute-force agreement
   benchmark_tracker.py            tracker and Stage 1C query timings
+  benchmark_stage1d.py            every counter category, optimisations, old versus new
+  mutation_check.py               plants known bugs and counts the tests that catch them
 track.py                   the game-tracker command line (python track.py)
 main.py                    one-off command-line questions
 pyproject.toml             metadata and pytest configuration (no runtime dependencies)

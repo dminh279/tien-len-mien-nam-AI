@@ -21,6 +21,7 @@ from collections.abc import Sequence
 from fractions import Fraction
 
 from core.cards import cards_to_str, parse_cards
+from games.tien_len.combinations import DEFAULT_CHOPPING, describe_category, recognise
 from probability.counter_probability import (
     TWOS_WARNING,
     CounterResult,
@@ -59,7 +60,8 @@ def format_percentage(probability: Fraction) -> str:
 
 
 def format_result(result: CounterResult) -> str:
-    kind = result.move_kind
+    combination = recognise(result.proposed_move)
+    kind = combination.name()
     lines = [f"Proposed move: {cards_to_str(result.proposed_move)} ({kind})", ""]
     for number, (count, eligible) in enumerate(zip(result.opponent_card_counts, result.eligible_opponents), start=1):
         if count == 0:
@@ -69,11 +71,16 @@ def format_result(result: CounterResult) -> str:
         else:
             status = "may not respond this round (still holds cards)"
         lines.append(f"Opponent {number}: {count} cards, {status}")
+    chops_counted = result.chopping is not None
+    if chops_counted:
+        counted = ", ".join(describe_category(category, combination).lower() for category in result.categories)
+        event = ["Event: At least one eligible opponent possesses", f"a counter: {counted}."]
+    else:
+        event = ["Event: At least one eligible opponent possesses", f"a stronger ordinary {kind}."]
     lines += [
         f"Unknown cards ({result.unknown_card_count}): {cards_to_str(result.unknown_cards) or '-'}",
         "",
-        "Event: At least one eligible opponent possesses",
-        f"a stronger ordinary {kind}.",
+        *event,
         "",
         f"Total possible allocations: {result.total_allocations:,}",
         f"Safe allocations: {result.safe_allocations:,}",
@@ -87,7 +94,8 @@ def format_result(result: CounterResult) -> str:
         "Note: This measures whether an opponent can beat",
         f"the {kind}, not whether they will choose to do so.",
         "",
-        "Special chopping combinations are not included.",
+        *(["The standard chopping combinations are included (--chopping)."] if chops_counted
+          else ["Special chopping combinations are not included.", "(Add --chopping to count them.)"]),
     ]
     if TWOS_WARNING in result.limitations:
         lines += ["", "Warning: " + TWOS_WARNING]
@@ -114,8 +122,8 @@ def format_monte_carlo(estimate: MonteCarloEstimate, exact: Fraction) -> str:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
-            "Exact probability that at least one eligible opponent holds a stronger single, pair or triple "
-            "than the one you propose (Tien Len Mien Nam)."
+            "Exact probability that at least one eligible opponent holds a stronger combination of the kind "
+            "you propose, or with --chopping any legal counter including chops (Tien Len Mien Nam)."
         ),
         epilog=(
             "Cards are written as rank + suit, e.g. 3S 4H 10D KC 2H (suits S C D H). "
@@ -129,7 +137,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--opponents", type=int, nargs="+", metavar="N", help="cards remaining for each opponent, e.g. --opponents 5 4 3"
     )
     parser.add_argument(
-        "--move", "--pair", dest="move", help="the single, pair or triple you are considering, e.g. '7D' or '4S 4H'"
+        "--move", "--pair", dest="move",
+        help="the combination you are considering, e.g. '7D', '4S 4H' or '7S 8C 9D' (any recognised combination)",
+    )
+    parser.add_argument(
+        "--chopping", action="store_true",
+        help="also count the standard chopping combinations (four of a kind, three or four consecutive pairs)",
     )
     parser.add_argument(
         "--eligible", nargs="+", metavar="Y/N", help="whether each opponent may still respond this round (default: all y)"
@@ -157,6 +170,7 @@ def prompt_for_arguments() -> argparse.Namespace:
         eligible=eligible.replace(",", " ").split() or None,
         monte_carlo=None,
         seed=None,
+        chopping=False,
     )
 
 
@@ -167,18 +181,21 @@ def run_calculation(args: argparse.Namespace) -> CounterResult:
         raise ValueError("give the proposed single, pair or triple with --move")
     move = parse_cards(args.move)
     eligible = None if args.eligible is None else [parse_yes_no(token) for token in args.eligible]
+    chopping = DEFAULT_CHOPPING if getattr(args, "chopping", False) else None
 
     if args.unknown is not None:
         if args.hand is not None or args.played is not None:
             raise ValueError("use either --unknown or --hand/--played, not both")
-        return calculate_counter_probability_from_unknown(parse_cards(args.unknown), args.opponents, move, eligible)
+        return calculate_counter_probability_from_unknown(
+            parse_cards(args.unknown), args.opponents, move, eligible, chopping=chopping
+        )
 
     if args.hand is None:
         raise ValueError("give your hand with --hand (or the unknown cards with --unknown)")
     if eligible is None:
         eligible = [True] * len(args.opponents)
     return calculate_counter_probability(
-        parse_cards(args.hand), parse_cards(args.played or ""), args.opponents, move, eligible
+        parse_cards(args.hand), parse_cards(args.played or ""), args.opponents, move, eligible, chopping=chopping
     )
 
 
@@ -197,6 +214,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 result.rules,
                 trials=args.monte_carlo,
                 seed=args.seed,
+                chopping=result.chopping,
             )
             print()
             print(format_monte_carlo(estimate, result.probability))

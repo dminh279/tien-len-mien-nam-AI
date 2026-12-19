@@ -8,8 +8,11 @@
 </head>
 <body data-view="setup">
   <header>
-    <h1>Tiến Lên Miền Nam: game tracker</h1>
-    <p class="subtitle">Follow the game turn by turn, and see the exact chance that an opponent <em>can</em> beat your move</p>
+    <div>
+      <h1>Tiến Lên Miền Nam: game tracker</h1>
+      <p class="subtitle">Follow the game turn by turn, and see the exact chance that an opponent <em>can</em> counter your move</p>
+    </div>
+    <button type="button" id="open-settings" class="secondary">Settings</button>
   </header>
 
   <!-- Step 1: set up the game -->
@@ -38,6 +41,7 @@
       <label class="check" id="first-play-row"><input type="checkbox" id="rule-first-3s"> The first play must include 3♠</label>
       <div id="starter-row" class="starter-row"></div>
       <p id="order-preview" class="order-preview"></p>
+      <p class="rules-line"><span id="setup-rules"></span> <button type="button" class="link" data-open-settings>Change in Settings</button></p>
       <button type="button" id="start-game">Start the game</button>
       <p id="setup-error" class="error" role="alert"></p>
       <p class="hint load-row">Or continue a saved game (from this page or <code>track.py</code>):
@@ -70,6 +74,7 @@
         <span><i class="swatch unknown"></i>unseen</span>
         <span><i class="swatch picked"></i>picked</span>
       </div>
+      <p class="rules-line"><span id="game-rules"></span></p>
     </section>
 
     <section class="panel" aria-labelledby="hand-heading">
@@ -78,7 +83,7 @@
       <div id="selection" class="selection" aria-live="polite"></div>
 
       <h3>Every move in your hand</h3>
-      <p class="hint">Chance that an opponent who may still respond this round can beat it. <span id="moves-hint"></span></p>
+      <p class="hint">Chance that an opponent who may still respond this round can counter it, chops included. <span id="moves-hint"></span></p>
       <div id="moves" class="moves"></div>
 
       <h3>What is known about the opponents</h3>
@@ -92,18 +97,65 @@
       <details class="notes">
         <summary>What these numbers mean</summary>
         <ul>
-          <li>Each number is the chance that an opponent <strong>holds</strong> a stronger combination of the same kind:
-            P(can beat). Whether they <strong>will</strong> play it, and your chance of winning, are not modelled.</li>
-          <li>"Can beat it now" counts only opponents who have not passed this round. A passed opponent can still hold a
-            stronger combination for a later round.</li>
+          <li>Each number is the chance that an opponent <strong>holds</strong> a combination they could legally play on
+            your move: a stronger one of the same kind, or a chop the game's rules allow. That is P(can counter). Whether
+            they <strong>will</strong> play it, and your chance of winning, are not modelled.</li>
+          <li>The kinds of counter overlap (four consecutive pairs contain three pairs; one hand can hold four of a kind
+            and consecutive pairs), so their percentages do not add up to the combined value, which is computed directly.</li>
+          <li>"Can counter now" counts only opponents who have not passed this round. A passed opponent can still hold a
+            counter for a later round.</li>
           <li>Every way of dealing the unseen cards that fits the known facts is treated as equally likely. Passes are
             recorded but never treated as proof.</li>
           <li>A low number is not a recommendation: keeping strong cards to regain control can matter more.</li>
-          <li>Straights, four of a kind, consecutive pairs and chopping counters are not calculated yet.</li>
         </ul>
       </details>
     </section>
   </main>
+
+  <dialog id="settings" aria-labelledby="settings-heading">
+    <form method="dialog" id="settings-form">
+      <h2 id="settings-heading">Settings</h2>
+      <div id="settings-game" class="settings-note"></div>
+
+      <fieldset class="settings-group">
+        <legend>Comparing cards (new games)</legend>
+        <p class="hint">Suit order, weakest first. The default ♠ &lt; ♣ &lt; ♦ &lt; ♥ is the usual Tiến Lên order.</p>
+        <ol id="suit-order" class="suit-order"></ol>
+        <label class="check"><input type="checkbox" id="pairs-by-suit"> A pair can beat a pair of the same rank with a stronger top suit</label>
+      </fieldset>
+
+      <fieldset class="settings-group">
+        <legend>Chopping (new games)</legend>
+        <div id="chopping-options"></div>
+      </fieldset>
+
+      <fieldset class="settings-group">
+        <legend>Turn rules</legend>
+        <label class="check unsupported"><input type="checkbox" disabled> A player who has passed may still chop</label>
+        <label class="check unsupported"><input type="checkbox" disabled> Chopping out of turn</label>
+        <p class="hint">Not supported yet: the tracker follows strict turn order and pass lockout, for chops too. The
+          opening rules and the direction of play are chosen on the setup screen for each game.</p>
+      </fieldset>
+
+      <fieldset class="settings-group">
+        <legend>Appearance and display</legend>
+        <div class="theme-row">
+          <label><input type="radio" name="theme" value="light"> Light</label>
+          <label><input type="radio" name="theme" value="dark"> Dark</label>
+          <label><input type="radio" name="theme" value="system"> Match the system</label>
+        </div>
+        <label class="check"><input type="checkbox" id="show-fractions"> Show exact fractions next to percentages</label>
+      </fieldset>
+
+      <p id="settings-error" class="error" role="alert"></p>
+      <div class="buttons settings-buttons">
+        <button type="button" id="settings-reset" class="secondary">Reset to defaults</button>
+        <span class="spacer"></span>
+        <button type="button" id="settings-cancel" class="secondary">Cancel</button>
+        <button type="button" id="settings-save">Save</button>
+      </div>
+    </form>
+  </dialog>
 
   <script src="/app.js"></script>
 </body>

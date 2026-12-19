@@ -18,6 +18,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from games.tien_len.tracker import GameTracker, replay  # noqa: E402
+from probability.counters import analyse_rank, counter_profile  # noqa: E402
 from probability.tracker_analysis import card_ownership, counter_probability, counter_report  # noqa: E402
 from tests.test_random_games import candidate_moves, play_random_game  # noqa: E402
 from track import TrackerShell  # noqa: E402
@@ -27,8 +28,11 @@ REPEATS = 15
 
 
 def median_ms(function, repeats=REPEATS):
+    """Median time; the engine's caches are cleared before every run, so each timing is cold."""
     timings = []
     for _ in range(repeats):
+        counter_profile.cache_clear()
+        analyse_rank.cache_clear()
         start = time.perf_counter()
         function()
         timings.append(time.perf_counter() - start)

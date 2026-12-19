@@ -206,10 +206,15 @@ def test_moves_made_of_twos_carry_the_chopping_warning():
     assert TWOS_WARNING not in exact(cards("3S"), (1, 0, 0), cards("AH")).limitations
 
 
-@pytest.mark.parametrize("move", ["7S 8S", "7S 7C 8D", "7S 7C 7D 7H", ""])
-def test_other_combinations_are_rejected(move):
-    with pytest.raises(ValueError, match="single, a pair or a triple"):
+@pytest.mark.parametrize("move", ["7S 8S", "7S 7C 8D", "7S 8S 10S", ""])
+def test_cards_that_form_no_combination_are_rejected(move):
+    with pytest.raises(ValueError, match="must be a combination"):
         exact(cards("3S"), (1, 0, 0), cards(move))
+
+
+def test_four_of_a_kind_is_now_a_supported_move():
+    # Stage 1D: the engine accepts every combination the tracker recognises.
+    assert exact(cards("3S"), (1, 0, 0), cards("7S 7C 7D 7H")).move_kind == "four_of_a_kind"
 
 
 def test_the_pair_api_still_accepts_only_pairs():

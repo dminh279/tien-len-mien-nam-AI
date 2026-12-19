@@ -112,7 +112,8 @@ def test_invalid_analysis_requests():
     state = tracked_game().state
     with pytest.raises(TrackerError, match="do not hold"):
         counter_report(state, cards("2S"))
-    with pytest.raises(TrackerError, match="Stage 1D"):
-        counter_report(state, cards("4S 5C 6D"))  # a straight
+    with pytest.raises(TrackerError, match="not a combination"):
+        counter_report(state, cards("4S 5C"))  # two ranks, but no straight
+    counter_report(state, cards("4S 5C 6D"))  # a straight: supported since Stage 1D
     with pytest.raises(TrackerError, match="not an opponent"):
         counter_probability(state, cards("QS"), targets=[YOU])

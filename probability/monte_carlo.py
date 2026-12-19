@@ -1,15 +1,16 @@
 """Monte Carlo estimate of the counter probability: a secondary cross-check only.
 
-Each trial shuffles the unknown cards uniformly, deals them according to the
-opponents' hand sizes, and records whether any eligible opponent holds a
-combination that beats the proposed move. The estimate carries sampling error,
-so it never replaces the exact dynamic programme; its purpose is to catch gross
-modelling mistakes on states far too large for brute force.
+Each trial shuffles the genuinely unknown cards uniformly, deals them into the
+opponents' unknown slots (fixed cards stay with their owner), and records
+whether any counted opponent holds a counter. The estimate carries sampling
+error, so it never replaces the exact dynamic programme; its purpose is to catch
+gross modelling mistakes on states far too large for brute force.
 
-The check uses a third formulation of the event: list every subset of the
-unknown cards that would beat the proposed move (every stronger single, pair or
-triple), then ask whether all cards of any of them landed with the same eligible
-opponent.
+The check uses a different formulation from the DP: each simulated hand is
+scanned whole. Every same-rank subset, and every run of consecutive ranks of a
+length that could counter the move (with each possible top card or top pair), is
+built as a real combination and offered to ``counter_category``. No streaks and
+no rank-by-rank dealing are involved.
 """
 
 import math
@@ -18,8 +19,16 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from itertools import combinations
 
-from core.cards import DECK_SIZE
-from games.tien_len.rules import DEFAULT_RULES, TienLenRules, beats, same_rank_kind
+from games.tien_len.combinations import ORDINARY, ChoppingRules
+from games.tien_len.rules import DEFAULT_RULES, TienLenRules
+from probability.counters import (
+    LAST_SEQUENCE_RANK,
+    MIN_CARDS_PER_RANK,
+    CounterProfile,
+    counter_profile,
+    run_combination,
+    same_rank_combination,
+)
 from probability.query import CounterQuery
 
 
@@ -33,7 +42,7 @@ class MonteCarloEstimate:
 
     @property
     def probability(self) -> float:
-        """Fraction of simulated deals in which an eligible opponent could beat the move."""
+        """Fraction of simulated deals in which a counted opponent held a counter."""
         return self.counter_trials / self.trials
 
     @property
@@ -55,6 +64,30 @@ class MonteCarloEstimate:
         return (low, high)
 
 
+def hand_categories(hand: Iterable[int], profile: CounterProfile) -> set[str]:
+    """Categories of counter present in a whole hand, by building candidate combinations explicitly."""
+    by_rank: dict[int, list[int]] = {}
+    for card in hand:
+        by_rank.setdefault(card // 4, []).append(card)
+    found: set[str] = set()
+    for cards in by_rank.values():
+        for size in profile.same_rank_sizes:
+            for subset in combinations(sorted(cards), size):
+                category = profile.category(same_rank_combination(subset))
+                if category:
+                    found.add(category)
+    for family in profile.families:
+        need = MIN_CARDS_PER_RANK[family.kind]
+        for length in family.lengths:
+            for end in range(length - 1, LAST_SEQUENCE_RANK + 1):
+                if all(len(by_rank.get(rank, ())) >= need for rank in range(end - length + 1, end + 1)):
+                    for top in combinations(sorted(by_rank[end]), need):
+                        category = profile.category(run_combination(family.kind, length, end, top))
+                        if category:
+                            found.add(category)
+    return found
+
+
 def estimate_counter_probability(
     unknown_cards: Iterable[int],
     opponent_card_counts: Sequence[int],
@@ -66,52 +99,45 @@ def estimate_counter_probability(
     seed: int | None = None,
     fixed_owners: Mapping[int, int] | None = None,
     target_opponents: Sequence[bool] | None = None,
+    chopping: ChoppingRules | None = None,
+    categories: Iterable[str] | None = None,
+    chop_eligible_opponents: Sequence[bool] | None = None,
 ) -> MonteCarloEstimate:
-    """Estimate P(at least one counted opponent can beat ``proposed_move``) by simulation.
+    """Estimate P(at least one counted opponent holds a counter to ``proposed_move``) by simulation.
 
-    Fixed cards stay with their known owner; only the genuinely unknown cards are
-    shuffled into the remaining slots. If ``seed`` is None a random seed is drawn
-    and recorded in the result, so every run can be repeated.
+    Same question as the exact engine for the same arguments. If ``seed`` is None
+    a random seed is drawn and recorded in the result, so every run can be repeated.
     """
     query = CounterQuery(
         tuple(unknown_cards), opponent_card_counts, proposed_move, eligible_opponents, rules,
-        fixed_owners=fixed_owners, target_opponents=target_opponents,
+        fixed_owners=fixed_owners, target_opponents=target_opponents, chopping=chopping,
+        categories=categories, chop_eligible_opponents=chop_eligible_opponents,
     )
     if isinstance(trials, bool) or not isinstance(trials, int) or trials < 1:
         raise ValueError(f"trials must be a positive integer, got {trials!r}")
     if seed is None:
         seed = random.SystemRandom().randrange(2**32)
 
-    kind = query.move_kind
-    beating_sets = [
-        cards
-        for cards in combinations(query.unknown_cards, len(query.proposed_move))
-        if same_rank_kind(cards) == kind and beats(cards, query.proposed_move, query.rules)
-    ]
-
+    profile = counter_profile(query.target_combination, query.rules, query.chopping_rules, query.wanted_categories)
+    fixed_cards = [[card for card, owner in query.fixed_owners if owner == position] for position in range(len(query.unknown_slots))]
     hand_slices = []
     start = 0
     for size in query.unknown_slots:
         hand_slices.append((start, start + size))
         start += size
 
+    ordinary_counts = query.counted_opponents
+    chop_counts = query.chop_counted_opponents
     rng = random.Random(seed)
     deck = list(query.genuinely_unknown)
-    owner = [-1] * DECK_SIZE  # owner[card] = index of the opponent holding it in this trial
-    for card, known_owner in query.fixed_owners:
-        owner[card] = known_owner  # fixed cards never move
-    counted = query.counted_opponents
     counter_trials = 0
     for _ in range(trials):
         rng.shuffle(deck)
         for opponent, (begin, end) in enumerate(hand_slices):
-            for card in deck[begin:end]:
-                owner[card] = opponent
-        if any(_held_by_one_eligible_opponent(cards, owner, counted) for cards in beating_sets):
-            counter_trials += 1
+            if not (ordinary_counts[opponent] or chop_counts[opponent]):
+                continue
+            held = hand_categories(deck[begin:end] + fixed_cards[opponent], profile)
+            if any(ordinary_counts[opponent] if category == ORDINARY else chop_counts[opponent] for category in held):
+                counter_trials += 1
+                break
     return MonteCarloEstimate(trials=trials, counter_trials=counter_trials, seed=seed)
-
-
-def _held_by_one_eligible_opponent(cards: Sequence[int], owner: list[int], eligible: Sequence[bool]) -> bool:
-    first_owner = owner[cards[0]]
-    return eligible[first_owner] and all(owner[card] == first_owner for card in cards)

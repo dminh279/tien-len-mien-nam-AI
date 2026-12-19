@@ -13,8 +13,9 @@ from itertools import combinations
 import pytest
 
 from games.tien_len.combinations import STRAIGHT, ordinary_beats, recognise
-from games.tien_len.tracker import THREE_OF_SPADES, GameRules, GameSetup, GameTracker, initial_state
-from probability.tracker_analysis import card_ownership, counter_report
+from games.tien_len.tracker import THREE_OF_SPADES, GameRules, GameSetup, GameTracker, initial_state, replay
+from probability.brute_force import brute_force_counter_counts
+from probability.tracker_analysis import card_ownership, counter_probability, counter_report, eligibility_mask
 
 ORDERS = [(0, 1, 2, 3), (0, 3, 2, 1), (2, 0, 3, 1)]
 
@@ -126,3 +127,37 @@ def test_analysis_is_coherent_during_random_games(seed):
         table = card_ownership(state)
         for player in state.setup.opponent_ids:
             assert sum(shares[player] for shares in table.values()) == state.remaining_count(player)
+
+
+def _every_combination(hand):
+    found = []
+    for size in range(1, min(len(hand), 8) + 1):
+        for cards in combinations(sorted(hand), size):
+            combination = recognise(cards)
+            if combination is not None:
+                found.append(combination)
+    return found
+
+
+@pytest.mark.parametrize("seed", range(30))
+def test_late_game_counters_match_brute_force(seed):
+    # Real positions from simulated games, under the game's own rules (chops included), with its
+    # eligibility and hard facts: every combination in your hand, DP against brute force.
+    tracker, _, _ = play_random_game(3000 + seed)
+    states = replay(tracker.setup, tracker.events)
+    for state in reversed(states):
+        if state.is_finished or not state.main_hand or not 4 <= len(state.unknown_pool) <= 11:
+            continue
+        opponents = state.setup.opponent_ids
+        position = {player: index for index, player in enumerate(opponents)}
+        counts = [state.remaining_count(player) for player in opponents]
+        fixed = {card: position[owner] for card, owner in state.fixed_owners.items()}
+        rules = state.setup.rules
+        for move in _every_combination(state.main_hand)[:12]:
+            exact = counter_probability(state, move.cards)
+            brute = brute_force_counter_counts(
+                state.unknown_pool, counts, move.cards, eligibility_mask(state), rules.comparison,
+                fixed_owners=fixed, chopping=rules.chopping,
+            )
+            assert (exact.total_allocations, exact.safe_allocations) == (brute.total_allocations, brute.safe_allocations)
+        break  # one late position per game; 21 of these 30 games reach one (114 combinations in all)

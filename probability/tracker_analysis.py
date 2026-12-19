@@ -1,4 +1,4 @@
-"""Stage 1C: probability questions about a tracked game.
+"""Stage 1C and 1D: probability questions about a tracked game.
 
 This module turns a :class:`games.tien_len.tracker.GameState` into exact DP
 queries. Nothing here changes the game: states are immutable, so hypothetical
@@ -9,8 +9,13 @@ questions cannot leak into the real history.
 * The cards the opponents hold are ``U = deck - your hand - played cards``. Hard
   facts (cards whose owner is known) are passed to the DP as fixed owners.
 * Eligibility comes from the game: an opponent may respond if they still hold
-  cards and have not passed in the current round.
+  cards and have not passed in the current round. The tracker follows strict turn
+  order with pass lockout for chops too, so the same mask applies to chopping
+  combinations.
 * Targeting is separate: it chooses whose counters the question is about.
+* The counters counted are the ones the game's own rules allow: ordinary play plus
+  the chopping relations enabled in ``setup.rules.chopping``. A saved game keeps its
+  rules, so its analysis never changes with later settings.
 """
 
 from collections.abc import Iterable
@@ -18,8 +23,8 @@ from dataclasses import dataclass
 from fractions import Fraction
 
 from core.cards import cards_to_str
-from games.tien_len.rules import same_rank_kind
-from games.tien_len.tracker import GameState, TrackerError
+from games.tien_len.combinations import chops, ordinary_beats, recognise
+from games.tien_len.tracker import THREE_OF_SPADES, GameState, TrackerError
 from probability.counter_probability import CounterResult, calculate_counter_probability_from_unknown
 
 
@@ -28,43 +33,53 @@ def eligibility_mask(state: GameState) -> tuple[bool, ...]:
     return tuple(state.may_respond(player) for player in state.setup.opponent_ids)
 
 
+def _checked_move(state: GameState, move: Iterable[int]) -> tuple[int, ...]:
+    move = tuple(sorted(move))
+    missing = [card for card in move if card not in state.main_hand]
+    if missing:
+        raise TrackerError(f"you do not hold {cards_to_str(missing)}")
+    if recognise(move) is None:
+        raise TrackerError(
+            f"{cards_to_str(move)} is not a combination: choose a single, pair, triple, four of a kind, "
+            "straight or consecutive pairs"
+        )
+    return move
+
+
 def counter_probability(
     state: GameState,
     move: Iterable[int],
     targets: Iterable[int] | None = None,
     respect_eligibility: bool = True,
+    categories: Iterable[str] | None = None,
 ) -> CounterResult:
-    """Exact P(a targeted opponent holds a stronger combination of the same kind as ``move``).
+    """Exact P(a targeted opponent holds a counter to ``move``) under the game's rules.
 
     ``targets`` lists player IDs (all opponents if None). With
     ``respect_eligibility`` only opponents who may still respond this round count,
-    which answers "can someone beat this right now?". Without it, the question is
-    "does the targeted opponent hold a stronger one at all?", which also covers
+    which answers "can someone counter this right now?". Without it, the question
+    is "does the targeted opponent hold a counter at all?", which also covers
     opponents who have passed and may use their cards in a later round.
+    ``categories`` restricts the question to some kinds of counter.
     """
-    move = tuple(sorted(move))
-    missing = [card for card in move if card not in state.main_hand]
-    if missing:
-        raise TrackerError(f"you do not hold {cards_to_str(missing)}")
-    if same_rank_kind(move) is None:
-        raise TrackerError(
-            f"{cards_to_str(move)}: only singles, pairs and triples can be analysed so far "
-            "(straights, four of a kind and consecutive pairs are Stage 1D)"
-        )
+    move = _checked_move(state, move)
     opponents = state.setup.opponent_ids
     position = {player: index for index, player in enumerate(opponents)}
     target_ids = set(opponents if targets is None else targets)
     unknown_targets = target_ids - set(opponents)
     if unknown_targets:
         raise TrackerError(f"not an opponent: {sorted(unknown_targets)}")
+    rules = state.setup.rules
     return calculate_counter_probability_from_unknown(
         state.unknown_pool,
         [state.remaining_count(player) for player in opponents],
         move,
         eligibility_mask(state) if respect_eligibility else None,
-        state.setup.rules.comparison,
+        rules.comparison,
         fixed_owners={card: position[owner] for card, owner in state.fixed_owners.items()},
         target_opponents=tuple(player in target_ids for player in opponents),
+        chopping=rules.chopping,
+        categories=categories,
     )
 
 
@@ -72,8 +87,8 @@ def counter_probability(
 class OpponentThreat:
     """One opponent's relation to a proposed move.
 
-    holds:                 P(they hold a stronger combination of the same kind), whether or not
-                           they may respond now. A passed opponent can still hold one for later.
+    holds:                 P(they hold any applicable counter), whether or not they may respond
+                           now. A passed opponent can still hold one for later.
     holds_and_may_respond: the same, counted only if they may respond in this round
                            (0 for an opponent who has passed).
     """
@@ -85,9 +100,21 @@ class OpponentThreat:
 
 
 @dataclass(frozen=True)
+class CategoryChance:
+    """P(an opponent who may respond now holds a counter of one category). Categories overlap."""
+
+    category: str
+    probability: Fraction
+
+
+@dataclass(frozen=True)
 class CounterReport:
-    """Individual and combined answers for one proposed move. Never sum the individual values:
-    several opponents can hold a stronger combination at once."""
+    """Individual and combined answers for one proposed move.
+
+    Never sum the individual values: several opponents can hold a counter at once,
+    and one opponent can hold counters of several categories at once. The combined
+    values are computed directly as unions.
+    """
 
     proposed_move: tuple[int, ...]
     kind: str
@@ -95,15 +122,20 @@ class CounterReport:
     any_opponent: Fraction
     any_eligible_opponent: Fraction
     total_allocations: int
+    categories: tuple[CategoryChance, ...] = ()
+
+    @property
+    def no_eligible_counter(self) -> Fraction:
+        return 1 - self.any_eligible_opponent
 
 
-def counter_report(state: GameState, move: Iterable[int]) -> CounterReport:
-    """Per-opponent and combined P(can beat) for the main player's ``move`` in the current position.
+def counter_report(state: GameState, move: Iterable[int], breakdown: bool = True) -> CounterReport:
+    """Per-opponent, per-category and combined P(can counter) for the main player's ``move``.
 
-    Every number comes from the same exact DP with a different target mask. Whether
-    an opponent *will* play a counter is not modelled.
+    Every number comes from the same exact DP with a different target mask or
+    category filter. Whether an opponent *will* play a counter is not modelled.
     """
-    move = tuple(sorted(move))
+    move = _checked_move(state, move)
     threats = []
     for player in state.setup.opponent_ids:
         holds = counter_probability(state, move, targets=[player], respect_eligibility=False).probability
@@ -113,6 +145,15 @@ def counter_report(state: GameState, move: Iterable[int]) -> CounterReport:
         threats.append(OpponentThreat(player, may_respond, holds, holds if may_respond else Fraction(0)))
     anyone = counter_probability(state, move, respect_eligibility=False)
     eligible = counter_probability(state, move, respect_eligibility=True)
+    categories = ()
+    if breakdown:
+        if len(eligible.categories) == 1:
+            categories = (CategoryChance(eligible.categories[0], eligible.probability),)
+        else:
+            categories = tuple(
+                CategoryChance(category, counter_probability(state, move, categories=[category]).probability)
+                for category in eligible.categories
+            )
     return CounterReport(
         proposed_move=move,
         kind=anyone.move_kind,
@@ -120,7 +161,53 @@ def counter_report(state: GameState, move: Iterable[int]) -> CounterReport:
         any_opponent=anyone.probability,
         any_eligible_opponent=eligible.probability,
         total_allocations=anyone.total_allocations,
+        categories=categories,
     )
+
+
+@dataclass(frozen=True)
+class Playability:
+    """Whether the main player could play ``move`` right now, and why not.
+
+    status: ``"playable"``, ``"not_your_turn"``, ``"game_over"``, ``"does_not_beat"``,
+            ``"opening_rule"`` or ``"unknown_table"`` (an observation-only play is on
+            the table, so the tracker cannot judge).
+    ends_game: playing it would empty your hand, which ends the game at once: nobody
+            gets to respond, whatever the probabilities say.
+    """
+
+    status: str
+    message: str | None
+    ends_game: bool
+
+
+def playability(state: GameState, move: Iterable[int]) -> Playability:
+    """Classify ``move`` against the current position without changing anything."""
+    move = _checked_move(state, move)
+    setup = state.setup
+    ends_game = len(move) == len(state.main_hand)
+    if state.is_finished:
+        return Playability("game_over", "The game is over, so this is hypothetical.", False)
+    if state.current_player_id != setup.main_player_id:
+        return Playability(
+            "not_your_turn", f"It is {setup.name(state.current_player_id)}'s turn, so this is hypothetical.", ends_game
+        )
+    combination = recognise(move)
+    if setup.rules.first_play_must_include_three_of_spades and not state.played_cards and THREE_OF_SPADES not in move:
+        return Playability("opening_rule", "The first play of the game must include 3S, so this cannot be played now.", ends_game)
+    table = state.table
+    if table is not None:
+        if table.combination is None:
+            return Playability(
+                "unknown_table", "The table holds an observation-only play, so the tracker cannot judge this move.", ends_game
+            )
+        rules = setup.rules
+        if not (ordinary_beats(combination, table.combination, rules.comparison)
+                or chops(combination, table.combination, rules.chopping)):
+            return Playability(
+                "does_not_beat", f"This does not beat the table ({table.describe()}), so it cannot be played now.", ends_game
+            )
+    return Playability("playable", None, ends_game)
 
 
 def card_ownership(state: GameState) -> dict[int, dict[int, Fraction]]:

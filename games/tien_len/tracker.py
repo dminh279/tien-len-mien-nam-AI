@@ -77,13 +77,23 @@ class GameRules:
         Whoever holds 3♠ takes the first turn. Common for the first game of a
         session, not for later deals, so it is off by default.
     first_play_must_include_three_of_spades:
-        The first combination of the game must contain 3♠. Separate from who starts.
+        The first combination of the game must contain 3♠. The starter cannot pass
+        on the empty table, so this too means the starter holds 3♠; setups that
+        contradict it are rejected, and the fact is used like the 3♠-starts rule.
+
+    Chopping after passing or out of turn, which some house rules allow, is not
+    supported: the tracker follows strict turn order with pass lockout.
     """
 
     comparison: TienLenRules = DEFAULT_RULES
     chopping: ChoppingRules = DEFAULT_CHOPPING
     three_of_spades_starts: bool = False
     first_play_must_include_three_of_spades: bool = False
+
+    @property
+    def starter_holds_three_of_spades(self) -> bool:
+        """True if the opening rules imply that whoever takes the first turn holds 3♠."""
+        return self.three_of_spades_starts or self.first_play_must_include_three_of_spades
 
 
 @dataclass(frozen=True)
@@ -120,11 +130,18 @@ class GameSetup:
             raise TrackerError(f"the main player must start with {CARDS_PER_PLAYER} cards, got {len(hand)}")
         if not isinstance(self.rules, GameRules):
             raise TrackerError(f"rules must be a GameRules instance, got {self.rules!r}")
-        if self.rules.three_of_spades_starts:
+        if self.rules.starter_holds_three_of_spades:
+            by_rule = self.rules.three_of_spades_starts
             if THREE_OF_SPADES in hand and self.starting_player_id != self.main_player_id:
-                raise TrackerError("you hold 3S, so under the 3S opening rule you must start")
+                raise TrackerError(
+                    "you hold 3S, so under the 3S opening rule you must start" if by_rule
+                    else "the first play must include 3S and you hold it, so you must start"
+                )
             if THREE_OF_SPADES not in hand and self.starting_player_id == self.main_player_id:
-                raise TrackerError("under the 3S opening rule the player holding 3S starts, and you do not hold it")
+                raise TrackerError(
+                    "under the 3S opening rule the player holding 3S starts, and you do not hold it" if by_rule
+                    else "the first play must include 3S, so the starter holds it, and you do not hold it"
+                )
         ids = tuple(sorted(order))
         names = self.player_names
         if names is None:
@@ -150,7 +167,7 @@ class GameSetup:
         rules = rules or GameRules()
         hand = tuple(main_hand)
         if starting_player_id is None:
-            if rules.three_of_spades_starts and THREE_OF_SPADES in hand:
+            if rules.starter_holds_three_of_spades and THREE_OF_SPADES in hand:
                 starting_player_id = main_player_id
             else:
                 raise TrackerError("say who takes the first turn (it cannot be worked out from your hand)")
@@ -173,11 +190,11 @@ class GameSetup:
     def original_owner_facts(self) -> dict[int, int]:
         """Hard facts about the deal: card -> player who was dealt it.
 
-        The main player's 13 cards, plus 3♠ for the starting opponent when the 3♠
-        opening rule applies and the main player does not hold it.
+        The main player's 13 cards, plus 3♠ for the starting opponent when an
+        opening rule implies the starter holds it and the main player does not.
         """
         facts = {card: self.main_player_id for card in self.main_hand}
-        if self.rules.three_of_spades_starts and THREE_OF_SPADES not in facts:
+        if self.rules.starter_holds_three_of_spades and THREE_OF_SPADES not in facts:
             facts[THREE_OF_SPADES] = self.starting_player_id
         return facts
 
@@ -632,7 +649,6 @@ class GameTracker:
 
     def to_dict(self) -> dict[str, Any]:
         setup = self.setup
-        rules = setup.rules
         return {
             "format": SAVE_FORMAT,
             "setup": {
@@ -641,13 +657,7 @@ class GameTracker:
                 "main_hand": [card_to_str(card) for card in setup.main_hand],
                 "starting_player_id": setup.starting_player_id,
                 "player_names": list(setup.player_names),
-                "rules": {
-                    "suit_order": list(rules.comparison.suit_order),
-                    "same_rank_pairs_compare_by_suit": rules.comparison.same_rank_pairs_compare_by_suit,
-                    "three_of_spades_starts": rules.three_of_spades_starts,
-                    "first_play_must_include_three_of_spades": rules.first_play_must_include_three_of_spades,
-                    "chopping": asdict(rules.chopping),
-                },
+                "rules": rules_to_dict(setup.rules),
             },
             "events": [_event_to_dict(event) for event in self._events],
         }
@@ -662,16 +672,7 @@ class GameTracker:
             if data.get("format") != SAVE_FORMAT:
                 raise TrackerError(f"not a saved game in format {SAVE_FORMAT!r}")
             saved = data["setup"]
-            rule_data = saved["rules"]
-            rules = GameRules(
-                comparison=TienLenRules(
-                    suit_order=tuple(rule_data["suit_order"]),
-                    same_rank_pairs_compare_by_suit=_boolean(rule_data["same_rank_pairs_compare_by_suit"]),
-                ),
-                chopping=ChoppingRules(**{key: _boolean(value) for key, value in rule_data["chopping"].items()}),
-                three_of_spades_starts=_boolean(rule_data["three_of_spades_starts"]),
-                first_play_must_include_three_of_spades=_boolean(rule_data["first_play_must_include_three_of_spades"]),
-            )
+            rules = rules_from_dict(saved["rules"])
             setup = GameSetup(
                 turn_order=tuple(saved["turn_order"]),
                 main_player_id=saved["main_player_id"],
@@ -705,6 +706,48 @@ def _boolean(value: object) -> bool:
     if not isinstance(value, bool):
         raise TrackerError(f"expected true or false, got {value!r}")
     return value
+
+
+def rules_to_dict(rules: GameRules) -> dict[str, Any]:
+    """The JSON form of a game's rules: the ``rules`` object of a saved game, and of the page's settings."""
+    return {
+        "suit_order": list(rules.comparison.suit_order),
+        "same_rank_pairs_compare_by_suit": rules.comparison.same_rank_pairs_compare_by_suit,
+        "three_of_spades_starts": rules.three_of_spades_starts,
+        "first_play_must_include_three_of_spades": rules.first_play_must_include_three_of_spades,
+        "chopping": asdict(rules.chopping),
+    }
+
+
+def rules_from_dict(data: Mapping[str, Any]) -> GameRules:
+    """Rebuild :class:`GameRules` from :func:`rules_to_dict` output, checking every field. Raises TrackerError."""
+    try:
+        if not isinstance(data, Mapping):
+            raise TrackerError("rules must be a JSON object")
+        chopping = data["chopping"]
+        if not isinstance(chopping, Mapping):
+            raise TrackerError("rules.chopping must be a JSON object")
+        unknown = set(chopping) - set(ChoppingRules.__dataclass_fields__)
+        if unknown:
+            raise TrackerError(f"unknown chopping rules: {', '.join(sorted(unknown))}")
+        suit_order = data["suit_order"]
+        if not isinstance(suit_order, list) or any(isinstance(s, bool) or not isinstance(s, int) for s in suit_order):
+            raise TrackerError("suit_order must list the four suit numbers 0..3")
+        return GameRules(
+            comparison=TienLenRules(
+                suit_order=tuple(suit_order),
+                same_rank_pairs_compare_by_suit=_boolean(data["same_rank_pairs_compare_by_suit"]),
+            ),
+            chopping=ChoppingRules(**{key: _boolean(value) for key, value in chopping.items()}),
+            three_of_spades_starts=_boolean(data["three_of_spades_starts"]),
+            first_play_must_include_three_of_spades=_boolean(data["first_play_must_include_three_of_spades"]),
+        )
+    except KeyError as error:
+        raise TrackerError(f"rules are missing {error}") from None
+    except ValueError as error:
+        if isinstance(error, TrackerError):
+            raise
+        raise TrackerError(str(error)) from None
 
 
 def _event_to_dict(event: Event) -> dict[str, Any]:

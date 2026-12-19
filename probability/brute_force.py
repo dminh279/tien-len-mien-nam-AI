@@ -2,34 +2,43 @@
 
 Enumerates every complete allocation of the genuinely unknown cards into the
 opponents' unknown slots, adds each opponent's fixed (known) cards, and checks
-each counted opponent's whole hand by trying every subset with as many cards as
-the proposed move. It does not group cards by rank, does not use the DP
-transitions, and counts the total by enumeration rather than with the
-multinomial formula. Exact agreement with the dynamic programme is therefore
-meaningful evidence that the DP is correct.
+each counted opponent's whole hand literally: every subset of the hand, of every
+size, is offered to the rule functions (``recognise`` and ``counter_category``),
+and the hand holds a counter if any subset is one. Nothing here groups cards by
+rank, tracks streaks, or uses the DP transitions, and the total is counted by
+enumeration rather than with the multinomial formula. Exact agreement with the
+dynamic programme is therefore meaningful evidence that the DP is correct.
 
 The number of allocations grows explosively (about 8.4 * 10**16 at the start of
 a game), so this is only usable when few cards are unknown.
 """
 
 from collections.abc import Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from fractions import Fraction
 from itertools import combinations
 from math import comb
 
-from games.tien_len.rules import DEFAULT_RULES, TienLenRules, hand_contains_beating_move
+from games.tien_len.combinations import NO_CHOPPING, ORDINARY, ChoppingRules, Combination, counter_category, recognise
+from games.tien_len.rules import DEFAULT_RULES, TienLenRules
 from probability.query import CounterQuery
 
 DEFAULT_MAX_ALLOCATIONS = 2_000_000
+LONGEST_COMBINATION = 12  # a straight 3..A, or six consecutive pairs
 
 
 @dataclass(frozen=True)
 class BruteForceCounts:
-    """Allocation counts found by explicit enumeration."""
+    """Allocation counts found by explicit enumeration.
+
+    ``by_categories`` maps each set of counter categories to the number of
+    allocations in which exactly those categories are held by counted opponents
+    (the empty set is the safe allocations). It gives every overlap directly.
+    """
 
     total_allocations: int
     safe_allocations: int
+    by_categories: dict[frozenset[str], int] = field(default_factory=dict)
 
     @property
     def unsafe_allocations(self) -> int:
@@ -38,6 +47,12 @@ class BruteForceCounts:
     @property
     def probability(self) -> Fraction:
         return Fraction(self.unsafe_allocations, self.total_allocations)
+
+    def category_probability(self, *categories: str) -> Fraction:
+        """P(every one of ``categories`` is held by some counted opponent)."""
+        wanted = set(categories)
+        hits = sum(count for found, count in self.by_categories.items() if wanted <= found)
+        return Fraction(hits, self.total_allocations)
 
 
 def iter_allocations(cards: Sequence[int], hand_sizes: Sequence[int]) -> Iterator[tuple[tuple[int, ...], ...]]:
@@ -68,6 +83,26 @@ def _number_of_allocations(hand_sizes: Sequence[int]) -> int:
     return total
 
 
+def hand_counter_categories(
+    hand: Iterable[int],
+    target: Combination,
+    rules: TienLenRules = DEFAULT_RULES,
+    chopping: ChoppingRules | None = None,
+) -> frozenset[str]:
+    """Every category of counter to ``target`` that some subset of ``hand`` forms. The literal definition."""
+    cards = tuple(sorted(hand))
+    found = set()
+    for size in range(1, min(len(cards), LONGEST_COMBINATION) + 1):
+        for subset in combinations(cards, size):
+            combination = recognise(subset)
+            if combination is None:
+                continue
+            category = counter_category(combination, target, rules, chopping or NO_CHOPPING)
+            if category:
+                found.add(category)
+    return frozenset(found)
+
+
 def brute_force_counter_counts(
     unknown_cards: Iterable[int],
     opponent_card_counts: Sequence[int],
@@ -78,6 +113,9 @@ def brute_force_counter_counts(
     *,
     fixed_owners: Mapping[int, int] | None = None,
     target_opponents: Sequence[bool] | None = None,
+    chopping: ChoppingRules | None = None,
+    categories: Iterable[str] | None = None,
+    chop_eligible_opponents: Sequence[bool] | None = None,
 ) -> BruteForceCounts:
     """Count total and safe allocations by enumerating every feasible allocation.
 
@@ -87,7 +125,8 @@ def brute_force_counter_counts(
     """
     query = CounterQuery(
         tuple(unknown_cards), opponent_card_counts, proposed_move, eligible_opponents, rules,
-        fixed_owners=fixed_owners, target_opponents=target_opponents,
+        fixed_owners=fixed_owners, target_opponents=target_opponents, chopping=chopping,
+        categories=categories, chop_eligible_opponents=chop_eligible_opponents,
     )
     slots = query.unknown_slots
     expected = _number_of_allocations(slots)
@@ -97,19 +136,32 @@ def brute_force_counter_counts(
             "use the dynamic programme instead"
         )
 
+    target = query.target_combination
+    wanted = query.wanted_categories
     fixed_cards = [[card for card, owner in query.fixed_owners if owner == position] for position in range(len(slots))]
-    counted = query.counted_opponents
+    ordinary_counts = query.counted_opponents
+    chop_counts = query.chop_counted_opponents
+    memo: dict[tuple[int, ...], frozenset[str]] = {}
+
+    def held(hand: tuple[int, ...]) -> frozenset[str]:
+        if hand not in memo:
+            memo[hand] = hand_counter_categories(hand, target, query.rules, query.chopping) & wanted
+        return memo[hand]
+
     total = 0
-    safe = 0
+    tally: dict[frozenset[str], int] = {}
     for hands in iter_allocations(query.genuinely_unknown, slots):
         total += 1
-        someone_can_beat = any(
-            counted[position] and hand_contains_beating_move(list(hand) + fixed_cards[position], query.proposed_move, query.rules)
-            for position, hand in enumerate(hands)
-        )
-        if not someone_can_beat:
-            safe += 1
-    return BruteForceCounts(total_allocations=total, safe_allocations=safe)
+        present: set[str] = set()
+        for position, hand in enumerate(hands):
+            if not (ordinary_counts[position] or chop_counts[position]):
+                continue
+            for category in held(tuple(sorted(hand + tuple(fixed_cards[position])))):
+                if ordinary_counts[position] if category == ORDINARY else chop_counts[position]:
+                    present.add(category)
+        key = frozenset(present)
+        tally[key] = tally.get(key, 0) + 1
+    return BruteForceCounts(total_allocations=total, safe_allocations=tally.get(frozenset(), 0), by_categories=tally)
 
 
 def brute_force_ownership(
